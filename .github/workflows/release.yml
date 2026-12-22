@@ -106,12 +106,12 @@ jobs:
           TAG: ${{ steps.validate.outputs.tag }}
         run: |
           python3 - <<'PY'
-          import hashlib, json, os, pathlib
+          import hashlib, json, os, pathlib, subprocess
           p = pathlib.Path(os.environ["APK_PATH"])
           data = {
               "repository": os.environ["GITHUB_REPOSITORY"],
               "tag": os.environ["TAG"],
-              "commit": os.environ["GITHUB_SHA"],
+              "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
               "workflow": os.environ["GITHUB_WORKFLOW"],
               "run_id": os.environ["GITHUB_RUN_ID"],
               "artifact": p.name,
