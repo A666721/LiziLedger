@@ -58,6 +58,13 @@ class RepositoryIntegrityTests(unittest.TestCase):
         self.assertIsNone(manifest.get(ANDROID_NS + "versionCode"))
         self.assertIsNone(manifest.get(ANDROID_NS + "versionName"))
 
+    def test_html_app_version_matches_gradle_version_name(self):
+        gradle = (ROOT / 'app/build.gradle').read_text(encoding='utf-8')
+        html = CANONICAL_HTML.read_text(encoding='utf-8')
+        version_name = gradle.split('versionName "', 1)[1].split('"', 1)[0]
+        app_version = html.split("const APP_VERSION = '", 1)[1].split("'", 1)[0]
+        self.assertEqual(app_version, version_name, 'HTML APP_VERSION must match Gradle versionName')
+
     def test_android_network_and_webview_guardrails_remain_present(self):
         source = MAIN_JAVA.read_text(encoding="utf-8")
         required = [
