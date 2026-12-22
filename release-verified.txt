@@ -1,0 +1,1 @@
+release=v1.9.3 asset=LiziLedger-v1.9.3.apk size=3773889 sha256=5e38794dc72bdf63c1f558c2fe0ff8a8d107c60ac33bea02ca6027bf95e89cd1
