@@ -1,0 +1,29 @@
+name: Import source bundle
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  import-source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and extract source bundle
+        run: |
+          curl -L --fail --retry 3 --retry-delay 2 -A "Mozilla/5.0" -o /tmp/lizi-source.zip "https://aka.doubaocdn.com/s/spei8OekIp"
+          unzip -o /tmp/lizi-source.zip -d .
+          ls -la
+      - name: Commit imported source
+        run: |
+          rm -f .github/workflows/import-source.yml
+          rmdir .github/workflows 2>/dev/null || true
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "feat: 导入栗子记账 v1.9.3 源码"
+          git push
