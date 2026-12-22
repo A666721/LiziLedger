@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Repository integrity checks for the LiziLedger Android application."""
+from __future__ import annotations
+
+import hashlib
+import re
+import shutil
+import subprocess
+import sys
+import unittest
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CANONICAL_HTML = ROOT / "栗子记账.html"
+ANDROID_HTML = ROOT / "栗子记账-Android源码" / "assets" / "index.html"
+MANIFEST = ROOT / "栗子记账-Android源码" / "AndroidManifest.xml"
+MAIN_JAVA = ROOT / "栗子记账-Android源码" / "src/com/lizi/ledger/MainActivity.java"
+ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+
+
+class RepositoryIntegrityTests(unittest.TestCase):
+    def test_android_html_is_byte_identical_to_canonical_html(self):
+        self.assertTrue(CANONICAL_HTML.is_file(), "Missing canonical HTML source")
+        self.assertTrue(ANDROID_HTML.is_file(), "Missing Android WebView asset")
+        a = hashlib.sha256(CANONICAL_HTML.read_bytes()).hexdigest()
+        b = hashlib.sha256(ANDROID_HTML.read_bytes()).hexdigest()
+        self.assertEqual(a, b, "Android assets/index.html is stale; sync it from 栗子记账.html")
+
+    def test_manifest_is_valid_and_matches_gradle_identity(self):
+        root = ET.parse(MANIFEST).getroot()
+        app = root.find("application")
+        self.assertIsNotNone(app)
+        self.assertEqual(root.find("uses-sdk").get(ANDROID_NS + "minSdkVersion"), "29")
+        self.assertEqual(root.find("uses-sdk").get(ANDROID_NS + "targetSdkVersion"), "34")
+        self.assertEqual(app.get(ANDROID_NS + "usesCleartextTraffic"), "false")
+        self.assertEqual(app.get(ANDROID_NS + "allowBackup"), "false")
+        self.assertIsNone(root.get("package"), "AGP 8 namespace must be declared in app/build.gradle")
+
+    def test_gradle_wrapper_is_complete_and_pinned(self):
+        self.assertTrue((ROOT / "gradlew").is_file())
+        self.assertTrue((ROOT / "gradle/wrapper/gradle-wrapper.jar").is_file())
+        wrapper = (ROOT / "gradle/wrapper/gradle-wrapper.properties").read_text(encoding="utf-8")
+        self.assertIn("gradle-8.9-bin.zip", wrapper)
+        self.assertIn("distributionSha256Sum=d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab", wrapper)
+        wrapper_jar_sha = hashlib.sha256((ROOT / "gradle/wrapper/gradle-wrapper.jar").read_bytes()).hexdigest()
+        self.assertEqual(wrapper_jar_sha, "498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17")
+
+    def test_build_and_manifest_versions_are_consistent(self):
+        gradle = (ROOT / "app/build.gradle").read_text(encoding="utf-8")
+        manifest = ET.parse(MANIFEST).getroot()
+        code = re.search(r"versionCode\s+(\d+)\b", gradle)
+        name = re.search(r'versionName\s+"([^"]+)"', gradle)
+        self.assertIsNotNone(code, "Gradle versionCode is missing")
+        self.assertIsNotNone(name, "Gradle versionName is missing")
+        self.assertGreater(int(code.group(1)), 0)
+        self.assertRegex(name.group(1), r"^\d+\.\d+\.\d+([.-][0-9A-Za-z.-]+)?$")
+        self.assertIsNone(manifest.get(ANDROID_NS + "versionCode"))
+        self.assertIsNone(manifest.get(ANDROID_NS + "versionName"))
+
+    def test_android_network_and_webview_guardrails_remain_present(self):
+        source = MAIN_JAVA.read_text(encoding="utf-8")
+        required = [
+            'setAllowFileAccessFromFileURLs(false)',
+            'setAllowUniversalAccessFromFileURLs(false)',
+            'setInstanceFollowRedirects(false)',
+            '"https".equalsIgnoreCase(url.getProtocol())',
+            'FIXED_CLOUD_HOSTS',
+        ]
+        for item in required:
+            self.assertIn(item, source, f"Missing Android security guardrail: {item}")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed; inline JS syntax check skipped")
+    def test_inline_javascript_parses(self):
+        html = CANONICAL_HTML.read_text(encoding="utf-8")
+        scripts = re.findall(r"<script\b([^>]*)>([\s\S]*?)</script\s*>", html, re.IGNORECASE)
+        checked = 0
+        for attrs, body in scripts:
+            if re.search(r"\bsrc\s*=", attrs, re.IGNORECASE):
+                continue
+            type_match = re.search(r"""\btype\s*=\s*["']?([^\s"' >]+)""", attrs, re.IGNORECASE)
+            script_type = type_match.group(1).lower() if type_match else "text/javascript"
+            if script_type not in ("text/javascript", "application/javascript", "module"):
+                continue
+            if not body.strip():
+                continue
+            result = subprocess.run(
+                ["node", "--check", "-"],
+                input=body,
+                text=True,
+                capture_output=True,
+                cwd=ROOT,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr[:4000])
+            checked += 1
+        self.assertGreater(checked, 0, "No inline JavaScript blocks were syntax-checked")
+
+
+if __name__ == "__main__":
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(RepositoryIntegrityTests)
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    sys.exit(0 if result.wasSuccessful() else 1)
