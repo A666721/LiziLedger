@@ -1,0 +1,29 @@
+name: Publish v1.9.3 release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download and verify APK
+        run: |
+          curl -L --fail --retry 3 --retry-delay 2 -A "Mozilla/5.0" -o /tmp/LiziLedger-v1.9.3.apk "https://aka.doubaocdn.com/s/kb2r9NagV7"
+          stat -c '%s' /tmp/LiziLedger-v1.9.3.apk
+          test "$(stat -c%s /tmp/LiziLedger-v1.9.3.apk)" = "3773889"
+          sha256sum /tmp/LiziLedger-v1.9.3.apk
+          test "$(sha256sum /tmp/LiziLedger-v1.9.3.apk | cut -d' ' -f1)" = "5e38794dc72bdf63c1f558c2fe0ff8a8d107c60ac33bea02ca6027bf95e89cd1"
+      - name: Create release and upload APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create v1.9.3 --title "栗子记账 v1.9.3" --notes "v1.9.3 / versionCode 22。包含代码审核修复：安全加固、批量 OCR 并行识别、云端 OCR 异步桥接、备份校验与界面细节修复。" --target "$GITHUB_SHA" || true
+          gh release upload v1.9.3 /tmp/LiziLedger-v1.9.3.apk --clobber
+          gh release view v1.9.3 --json tagName,name,url,assets
