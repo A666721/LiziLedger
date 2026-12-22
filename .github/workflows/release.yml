@@ -49,6 +49,7 @@ jobs:
           node-version: "22"
 
       - name: Validate release tag and signing configuration
+        id: validate
         env:
           KEYSTORE_B64: ${{ secrets.LIZI_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.LIZI_KEYSTORE_PASSWORD }}
@@ -71,6 +72,7 @@ jobs:
           printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/lizi-signing/release.jks"
           test -s "$RUNNER_TEMP/lizi-signing/release.jks"
           echo "LIZI_KEYSTORE_FILE=$RUNNER_TEMP/lizi-signing/release.jks" >> "$GITHUB_ENV"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Verify source and build signed APK
         env:
@@ -83,6 +85,8 @@ jobs:
 
       - name: Verify APK signature and create checksums
         id: package
+        env:
+          TAG: ${{ steps.validate.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
@@ -92,20 +96,21 @@ jobs:
           test -x "$APKSIGNER"
           "$APKSIGNER" verify --verbose "$APK"
           mkdir -p release-output
-          cp "$APK" release-output/LiziLedger-${GITHUB_REF_NAME}.apk
+          cp "$APK" release-output/LiziLedger-${TAG}.apk
           sha256sum release-output/*.apk > release-output/SHA256SUMS
-          echo "apk=release-output/LiziLedger-${GITHUB_REF_NAME}.apk" >> "$GITHUB_OUTPUT"
+          echo "apk=release-output/LiziLedger-${TAG}.apk" >> "$GITHUB_OUTPUT"
 
       - name: Generate build provenance
         env:
           APK_PATH: ${{ steps.package.outputs.apk }}
+          TAG: ${{ steps.validate.outputs.tag }}
         run: |
           python3 - <<'PY'
           import hashlib, json, os, pathlib
           p = pathlib.Path(os.environ["APK_PATH"])
           data = {
               "repository": os.environ["GITHUB_REPOSITORY"],
-              "tag": os.environ["GITHUB_REF_NAME"],
+              "tag": os.environ["TAG"],
               "commit": os.environ["GITHUB_SHA"],
               "workflow": os.environ["GITHUB_WORKFLOW"],
               "run_id": os.environ["GITHUB_RUN_ID"],
@@ -127,16 +132,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           APK_PATH: ${{ steps.package.outputs.apk }}
           INPUT_TAG: ${{ inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
+          TAG: ${{ steps.validate.outputs.tag }}
         run: |
-          TAG="${INPUT_TAG:-$REF_NAME}"
           gh release create "$TAG" "$APK_PATH" release-output/SHA256SUMS release-output/build-provenance.json \
             --verify-tag --title "栗子记账 $TAG" --generate-notes
 
       - name: Upload signed APK as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LiziLedger-release-${{ github.ref_name }}
+          name: LiziLedger-release-${{ steps.validate.outputs.tag }}
           path: |
             ${{ steps.package.outputs.apk }}
             release-output/SHA256SUMS
