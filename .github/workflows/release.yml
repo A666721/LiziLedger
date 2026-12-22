@@ -87,6 +87,7 @@ jobs:
         id: package
         env:
           TAG: ${{ steps.validate.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
