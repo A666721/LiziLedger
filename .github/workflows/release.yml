@@ -95,6 +95,24 @@ jobs:
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n1)"
           test -x "$APKSIGNER"
           "$APKSIGNER" verify --verbose "$APK"
+
+          # Compare the release signer against the already-published trusted v1.9.3 APK.
+          BASELINE_DIR="$(mktemp -d)"
+          gh release download v1.9.3 --repo "$GITHUB_REPOSITORY" \
+            --pattern "LiziLedger-v1.9.3.apk" --dir "$BASELINE_DIR"
+          BASELINE_APK="$BASELINE_DIR/LiziLedger-v1.9.3.apk"
+          test -s "$BASELINE_APK"
+          "$APKSIGNER" verify --print-certs "$BASELINE_APK" > "$BASELINE_DIR/baseline-cert.txt"
+          "$APKSIGNER" verify --print-certs "$APK" > "$BASELINE_DIR/current-cert.txt"
+          BASELINE_CERT="$(awk '/Signer #1 certificate SHA-256 digest:/ {print $NF; exit}' "$BASELINE_DIR/baseline-cert.txt")"
+          CURRENT_CERT="$(awk '/Signer #1 certificate SHA-256 digest:/ {print $NF; exit}' "$BASELINE_DIR/current-cert.txt")"
+          test -n "$BASELINE_CERT" && test -n "$CURRENT_CERT"
+          if [ "$BASELINE_CERT" != "$CURRENT_CERT" ]; then
+            echo "::error::Release APK signer does not match the existing v1.9.3 signer."
+            exit 1
+          fi
+          echo "Verified: release signer matches v1.9.3."
+
           mkdir -p release-output
           cp "$APK" release-output/LiziLedger-${TAG}.apk
           sha256sum release-output/*.apk > release-output/SHA256SUMS
