@@ -1,40 +1,56 @@
 # 栗子记账 LiziLedger
 
-本地离线优先的 Android 记账应用。当前版本：**v1.9.3 / versionCode 22**。
+本地离线优先的 Android 记账应用。当前源码版本：**v1.9.3 / versionCode 22**。
 
 ## 功能
 
-- 手动记账、预算、银行卡互转、自定义分类与月度/周末总结
+- 手动记账、预算、银行卡互转、自定义分类与周/月报表
 - 账单图片识别：单张、相册批量多选、连续拍照批量识别
-- 内置 Tesseract 离线中文 OCR，支持按手机性能自动启用双线程并行识别
-- 批量核对：缺金额/疑似重复/识别失败标记，支持逐张修改、跳过重复与一键入账
-- 可选云端 OCR 兜底（百度 OCR / 腾讯云 OCR / 自定义 HTTPS 接口）
-- 导入微信/支付宝账单表格（.xlsx / .csv）与银行 PDF 流水，支持预览与重复检测
-- 导出/导入 JSON 备份、CSV 模板导出
+- 内置 Tesseract 离线中文 OCR
+- 批量核对、疑似重复提示与一键入账
+- 可选云端 OCR（百度 / 腾讯 / 自定义 HTTPS 接口）
+- 微信、支付宝表格与银行流水导入
+- JSON 备份恢复、CSV 导出
 
-## 目录结构
+## 源码布局
 
+- `栗子记账.html`：唯一权威的 Web 页面源码
+- `栗子记账-Android源码/assets/index.html`：Android 内置页面，必须与权威 HTML 字节级一致
+- `栗子记账-Android源码/src/`：Android WebView 容器源码
+- `栗子记账-Android源码/res/`：Android 资源
+- `app/build.gradle`：Android 应用模块及旧目录映射
+
+## 本地构建
+
+要求 JDK 17、Android SDK Platform 35 与 Android Build Tools。仓库内置 Gradle 8.9 Wrapper，会自动下载固定版本。
+
+```bash
+python3 scripts/verify_sources.py
+./gradlew --no-daemon clean check assembleDebug assembleRelease
 ```
-栗子记账.html                     应用完整页面源码（单文件 HTML）
-栗子记账-Android源码/             Android WebView 壳工程
-  assets/index.html              与根目录 栗子记账.html 同步
-  src/com/lizi/ledger/MainActivity.java
-  res/                           图标、主题与安全备份规则
-  AndroidManifest.xml
-```
 
-## 安全说明
+CI 会自动执行源码完整性检查，并构建 Debug APK 与未签名 Release APK。CI 生成的 Release APK **仅用于构建验证，不可用于覆盖安装正式版**。
 
-- 仅加载 App 内置页面，关闭 file:// 跨域与明文 HTTP
-- 云端 OCR 通过原生 HTTPS 桥接访问，自定义域名需用户确认
-- 关闭系统备份与设备迁移；签名密钥不包含在仓库中
-- 备份导入对 ID、金额、日期与字段长度做校验并全程转义渲染
+## 正式发行与升级
 
-## 构建
+正式发行必须使用项目原有的应用签名密钥。仓库不会保存签名文件。请在 GitHub Actions Secrets 中配置：
 
-1. 用 Android SDK（minSdk 29 / targetSdk 34）编译 `栗子记账-Android源码/`。
-2. 使用自己的签名密钥签名 APK，即可覆盖安装升级。
+- `LIZI_KEYSTORE_BASE64`：JKS/keystore 文件的 Base64
+- `LIZI_KEYSTORE_PASSWORD`
+- `LIZI_KEY_ALIAS`
+- `LIZI_KEY_PASSWORD`
 
-## 说明
+随后推送与 `app/build.gradle` 中 versionName 完全一致的版本标签（例如 `v1.9.4`）。发布工作流会验证标签、签名 APK、生成 SHA-256 与构建来源证明，并发布 Release。缺少签名密钥时工作流会失败，不会发布无法覆盖安装的未签名 APK。
 
-仓库不包含签名密钥。历史 Release 若未提供 APK，请按源码自行构建或使用项目目录中的构建产物。
+**重要：** 如果更换签名密钥，Android 将不允许直接覆盖升级已安装版本。请务必备份原始签名密钥；如果原密钥已经丢失，必须先制定迁移方案，不能假定新密钥可以无缝升级。
+
+## 安全边界
+
+- WebView 仅加载内置页面，禁用 file URL 跨域与明文 HTTP
+- 云端 OCR 通过原生 HTTPS 桥接；自定义域名需用户确认
+- Android 系统备份关闭
+- 签名密钥与口令不得提交到仓库
+
+## CI 与可追溯性
+
+`.github/workflows/android-ci.yml` 对 PR、主分支及修复分支执行源码校验和构建，并上传 APK、SHA-256 与构建元数据。`.github/workflows/release.yml` 仅在签名密钥齐备且版本标签匹配时发布签名 APK。
