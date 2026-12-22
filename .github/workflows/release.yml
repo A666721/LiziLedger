@@ -142,6 +142,7 @@ jobs:
           PY
 
       - name: Attest release artifact
+        if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: ${{ steps.package.outputs.apk }}
