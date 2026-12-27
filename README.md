@@ -39,11 +39,13 @@
 ## 源码布局
 
 - `栗子记账.html`：唯一权威的 Web 页面源码
-- `栗子记账-Android源码/assets/index.html`：Android 内置页面，必须与权威 HTML 字节级一致
-- `栗子记账-Android源码/src/`：Android WebView 容器源码
-- `栗子记账-Android源码/res/`：Android 资源
-- `栗子记账-Android源码/AndroidManifest.xml`：清单文件（SDK 版本与版本号由 Gradle 统一管理）
-- `app/build.gradle`：Android 应用模块及源码目录映射
+- `app/src/main/assets/index.html`：Android 内置页面，必须与权威 HTML 字节级一致
+- `app/src/main/java/com/lizi/ledger/`：Android WebView 容器源码
+- `app/src/main/res/`：Android 资源
+- `app/src/main/AndroidManifest.xml`：清单文件（SDK 版本与版本号由 Gradle 统一管理）
+- `app/src/test/`：JUnit 单元测试
+- `scripts/verify_sources.py`、`scripts/verify_html_logic.js`：源码完整性、HTML 金额解析/导入校验脚本
+- `app/build.gradle`：Android 应用模块与构建配置
 
 ## 本地构建
 

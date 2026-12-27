@@ -13,9 +13,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CANONICAL_HTML = ROOT / "栗子记账.html"
-ANDROID_HTML = ROOT / "栗子记账-Android源码" / "assets" / "index.html"
-MANIFEST = ROOT / "栗子记账-Android源码" / "AndroidManifest.xml"
-MAIN_JAVA = ROOT / "栗子记账-Android源码" / "src/com/lizi/ledger/MainActivity.java"
+ANDROID_HTML = ROOT / "app" / "src" / "main" / "assets" / "index.html"
+MANIFEST = ROOT / "app" / "src" / "main" / "AndroidManifest.xml"
+MAIN_JAVA = ROOT / "app" / "src" / "main" / "java" / "com" / "lizi" / "ledger" / "MainActivity.java"
 ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
 
 
@@ -26,6 +26,15 @@ class RepositoryIntegrityTests(unittest.TestCase):
         a = hashlib.sha256(CANONICAL_HTML.read_bytes()).hexdigest()
         b = hashlib.sha256(ANDROID_HTML.read_bytes()).hexdigest()
         self.assertEqual(a, b, "Android assets/index.html is stale; sync it from 栗子记账.html")
+
+    def test_standard_android_source_layout_is_used(self):
+        self.assertTrue(MANIFEST.is_file(), "Missing app/src/main/AndroidManifest.xml")
+        self.assertTrue(MAIN_JAVA.is_file(), "Missing app/src/main/java/com/lizi/ledger/MainActivity.java")
+        self.assertTrue(ANDROID_HTML.is_file(), "Missing app/src/main/assets/index.html")
+        self.assertFalse((ROOT / "栗子记账-Android源码").exists(), "Legacy Chinese source directory must not remain")
+        gradle = (ROOT / "app/build.gradle").read_text(encoding="utf-8")
+        self.assertNotIn("栗子记账-Android源码", gradle, "Gradle must use standard app/src/main paths")
+        self.assertNotIn("sourceSets", gradle, "Custom Chinese sourceSets mapping should be removed")
 
     def test_manifest_is_valid_and_matches_gradle_identity(self):
         root = ET.parse(MANIFEST).getroot()

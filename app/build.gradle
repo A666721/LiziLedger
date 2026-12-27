@@ -37,15 +37,6 @@ android {
         versionName "1.9.5"
     }
 
-    sourceSets {
-        main {
-            manifest.srcFile "../栗子记账-Android源码/AndroidManifest.xml"
-            java.srcDirs = ["../栗子记账-Android源码/src"]
-            res.srcDirs = ["../栗子记账-Android源码/res"]
-            assets.srcDirs = ["../栗子记账-Android源码/assets"]
-        }
-    }
-
     signingConfigs {
         release {
             if (hasReleaseSigning) {
