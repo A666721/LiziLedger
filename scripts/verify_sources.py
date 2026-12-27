@@ -34,7 +34,7 @@ class RepositoryIntegrityTests(unittest.TestCase):
         self.assertIsNone(root.find("uses-sdk"), "SDK levels must be declared only in app/build.gradle")
         gradle = (ROOT / "app/build.gradle").read_text(encoding="utf-8")
         self.assertRegex(gradle, r"\bminSdk\s+29\b")
-        self.assertRegex(gradle, r"\btargetSdk\s+34\b")
+        self.assertRegex(gradle, r"\btargetSdk\s+35\b")
         self.assertRegex(gradle, r"\bcompileSdk\s+35\b")
         self.assertEqual(app.get(ANDROID_NS + "usesCleartextTraffic"), "false")
         self.assertEqual(app.get(ANDROID_NS + "allowBackup"), "false")
@@ -85,6 +85,19 @@ class RepositoryIntegrityTests(unittest.TestCase):
         ]
         for item in required:
             self.assertIn(item, source, f"Missing Android security guardrail: {item}")
+
+    def test_android_15_edge_to_edge_and_webview_callbacks_are_handled(self):
+        source = MAIN_JAVA.read_text(encoding="utf-8")
+        required = [
+            'setDecorFitsSystemWindows(false)',
+            'setOnApplyWindowInsetsListener',
+            'WindowInsets.Type.systemBars()',
+            'WindowInsets.Type.ime()',
+            'onShowFileChooser',
+            'onActivityResult',
+        ]
+        for item in required:
+            self.assertIn(item, source, f"Missing Android 15 / WebView compatibility handling: {item}")
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed; inline JS syntax check skipped")
     def test_inline_javascript_parses(self):

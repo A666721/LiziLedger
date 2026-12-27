@@ -17,7 +17,7 @@
 ## 安装
 
 - 从 [GitHub Releases](https://github.com/A666721/LiziLedger/releases) 下载最新已签名 APK。
-- 支持 Android 10 及以上（`minSdk 29`，`targetSdk 34`，`compileSdk 35`）。
+- 支持 Android 10 及以上（`minSdk 29`，`targetSdk 35`，`compileSdk 35`）。
 - Debug 包带有 `.debug` 应用后缀，可与正式版共存；未配置签名时 `assembleRelease` 会直接失败，不会产出未签名包。
 
 ## 权限与隐私
