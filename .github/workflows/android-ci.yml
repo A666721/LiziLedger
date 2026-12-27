@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   build-and-verify:
-    name: Verify source and build APKs
+    name: Verify source and build Debug APK
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -49,8 +49,8 @@ jobs:
       - name: Verify source synchronization and static invariants
         run: python3 scripts/verify_sources.py
 
-      - name: Build debug and release variants
-        run: gradle --no-daemon clean check assembleDebug assembleRelease
+      - name: Build debug variant
+        run: gradle --no-daemon clean check assembleDebug
 
       - name: Generate build provenance
         shell: bash
@@ -58,16 +58,13 @@ jobs:
           set -euo pipefail
           mkdir -p build/provenance
           DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
-          RELEASE_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
           test -s "$DEBUG_APK"
-          test -s "$RELEASE_APK"
-          sha256sum "$DEBUG_APK" "$RELEASE_APK" | tee build/provenance/SHA256SUMS
+          sha256sum "$DEBUG_APK" | tee build/provenance/SHA256SUMS
           python3 - <<'PY'
           import hashlib, json, os, pathlib, subprocess
           root = pathlib.Path(".")
           files = [
               "app/build/outputs/apk/debug/app-debug.apk",
-              "app/build/outputs/apk/release/app-release-unsigned.apk",
               "栗子记账.html",
           ]
           hashes = {}
@@ -95,7 +92,6 @@ jobs:
           name: LiziLedger-ci-${{ github.sha }}
           path: |
             app/build/outputs/apk/debug/app-debug.apk
-            app/build/outputs/apk/release/app-release-unsigned.apk
             build/provenance/SHA256SUMS
             build/provenance/build-provenance.json
           if-no-files-found: error

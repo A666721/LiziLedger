@@ -31,11 +31,20 @@ class RepositoryIntegrityTests(unittest.TestCase):
         root = ET.parse(MANIFEST).getroot()
         app = root.find("application")
         self.assertIsNotNone(app)
-        self.assertEqual(root.find("uses-sdk").get(ANDROID_NS + "minSdkVersion"), "29")
-        self.assertEqual(root.find("uses-sdk").get(ANDROID_NS + "targetSdkVersion"), "34")
+        self.assertIsNone(root.find("uses-sdk"), "SDK levels must be declared only in app/build.gradle")
+        gradle = (ROOT / "app/build.gradle").read_text(encoding="utf-8")
+        self.assertRegex(gradle, r"\bminSdk\s+29\b")
+        self.assertRegex(gradle, r"\btargetSdk\s+34\b")
+        self.assertRegex(gradle, r"\bcompileSdk\s+35\b")
         self.assertEqual(app.get(ANDROID_NS + "usesCleartextTraffic"), "false")
         self.assertEqual(app.get(ANDROID_NS + "allowBackup"), "false")
         self.assertIsNone(root.get("package"), "AGP 8 namespace must be declared in app/build.gradle")
+
+    def test_release_build_requires_complete_signing_configuration(self):
+        gradle = (ROOT / "app/build.gradle").read_text(encoding="utf-8")
+        self.assertIn("gradle.taskGraph.whenReady", gradle)
+        self.assertIn("Release signing is required", gradle)
+        self.assertIn("LIZI_KEYSTORE_FILE", gradle)
 
     def test_gradle_wrapper_is_complete_and_pinned(self):
         self.assertTrue((ROOT / "gradlew").is_file())

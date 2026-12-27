@@ -1,6 +1,6 @@
 # 栗子记账 LiziLedger
 
-本地离线优先的 Android 记账应用。当前源码版本：**v1.9.3 / versionCode 22**。
+本地离线优先的 Android 记账应用。当前源码版本：**v1.9.5 / versionCode 24**。
 
 ## 功能
 
@@ -12,13 +12,36 @@
 - 微信、支付宝表格与银行流水导入
 - JSON 备份恢复、CSV 导出
 
+## 安装
+
+- 从 [GitHub Releases](https://github.com/A666721/LiziLedger/releases) 下载最新已签名 APK。
+- 支持 Android 10 及以上（`minSdk 29`，`targetSdk 34`，`compileSdk 35`）。
+- Debug 包带有 `.debug` 应用后缀，可与正式版共存；未配置签名时 `assembleRelease` 会直接失败，不会产出未签名包。
+
+## 权限与隐私
+
+- 仅申请 `INTERNET` 权限，用于用户主动触发的可选云端 OCR；不开启云端 OCR 时数据完全保存在本机。
+- 离线 OCR 使用内置 Tesseract 资源在本机运行；图片仅来自用户主动选择的相册/文件或相机。
+- WebView 仅加载应用内置页面，禁用 `file://` 跨域与明文 HTTP，并拦截外部页面跳转。
+- 系统备份关闭（`allowBackup="false"`），应用数据不参与系统云备份或设备迁移。
+- 无广告 SDK、无统计 SDK、无第三方 Gradle 依赖。
+- 数据保存在应用本地 WebView 存储中；卸载应用或清除应用数据会导致账目丢失，请定期通过 JSON 备份或 CSV 导出留存。
+
+## 已知限制
+
+- 应用为单文件 HTML + WebView 容器，离线 OCR 资源打包在 HTML 内，安装包和页面源码体积较大。
+- 仅支持本地记账，不提供云同步或多设备同步。
+- 云端 OCR 需要用户自行配置服务商凭证，并通过 HTTPS 访问；相关费用与隐私条款由用户与所选服务商约定。
+- 仓库不附带真实界面截图，避免公开个人账单信息。
+
 ## 源码布局
 
 - `栗子记账.html`：唯一权威的 Web 页面源码
 - `栗子记账-Android源码/assets/index.html`：Android 内置页面，必须与权威 HTML 字节级一致
 - `栗子记账-Android源码/src/`：Android WebView 容器源码
 - `栗子记账-Android源码/res/`：Android 资源
-- `app/build.gradle`：Android 应用模块及旧目录映射
+- `栗子记账-Android源码/AndroidManifest.xml`：清单文件（SDK 版本与版本号由 Gradle 统一管理）
+- `app/build.gradle`：Android 应用模块及源码目录映射
 
 ## 本地构建
 
@@ -26,10 +49,15 @@
 
 ```bash
 python3 scripts/verify_sources.py
-./gradlew --no-daemon clean check assembleDebug assembleRelease
+./gradlew --no-daemon clean check assembleDebug
 ```
 
-CI 会自动执行源码完整性检查，并构建 Debug APK 与未签名 Release APK。CI 生成的 Release APK **仅用于构建验证，不可用于覆盖安装正式版**。
+CI 会自动执行源码完整性检查并构建 Debug APK。Release 构建要求同时提供完整的签名环境变量与有效的 keystore 文件；缺少任一项时会直接失败，不会静默产出未签名包：
+
+- `LIZI_KEYSTORE_FILE`：keystore 文件路径
+- `LIZI_KEYSTORE_PASSWORD`
+- `LIZI_KEY_ALIAS`
+- `LIZI_KEY_PASSWORD`
 
 ## 正式发行与升级
 
@@ -40,7 +68,7 @@ CI 会自动执行源码完整性检查，并构建 Debug APK 与未签名 Relea
 - `LIZI_KEY_ALIAS`
 - `LIZI_KEY_PASSWORD`
 
-随后推送与 `app/build.gradle` 中 versionName 完全一致的版本标签（例如 `v1.9.4`）。发布工作流会验证标签、签名 APK、生成 SHA-256 与构建来源证明，并发布 Release。缺少签名密钥时工作流会失败，不会发布无法覆盖安装的未签名 APK。
+随后推送与 `app/build.gradle` 中 versionName 完全一致的版本标签（例如 `v1.9.5`）。发布工作流会验证标签、签名 APK、生成 SHA-256 与构建来源证明，并发布 Release。缺少签名密钥时工作流会失败，不会发布无法覆盖安装的未签名 APK。
 
 **重要：** 如果更换签名密钥，Android 将不允许直接覆盖升级已安装版本。请务必备份原始签名密钥；如果原密钥已经丢失，必须先制定迁移方案，不能假定新密钥可以无缝升级。
 
@@ -49,8 +77,13 @@ CI 会自动执行源码完整性检查，并构建 Debug APK 与未签名 Relea
 - WebView 仅加载内置页面，禁用 file URL 跨域与明文 HTTP
 - 云端 OCR 通过原生 HTTPS 桥接；自定义域名需用户确认
 - Android 系统备份关闭
+- Release 构建强制校验签名配置，防止静默生成未签名包
 - 签名密钥与口令不得提交到仓库
 
 ## CI 与可追溯性
 
-`.github/workflows/android-ci.yml` 对 PR、主分支及修复分支执行源码校验和构建，并上传 APK、SHA-256 与构建元数据。`.github/workflows/release.yml` 仅在签名密钥齐备且版本标签匹配时发布签名 APK。
+`.github/workflows/android-ci.yml` 对 PR、主分支及修复分支执行源码校验与 Debug 构建，并上传 APK、SHA-256 与构建元数据。`.github/workflows/release.yml` 仅在签名密钥齐备且版本标签匹配时构建、签名并发布正式 APK。
+
+## 开源协议
+
+本项目采用 [MIT License](LICENSE)。

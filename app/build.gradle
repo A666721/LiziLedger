@@ -6,6 +6,24 @@ def releaseKeystore = System.getenv("LIZI_KEYSTORE_FILE")
 def releaseStorePassword = System.getenv("LIZI_KEYSTORE_PASSWORD")
 def releaseKeyAlias = System.getenv("LIZI_KEY_ALIAS")
 def releaseKeyPassword = System.getenv("LIZI_KEY_PASSWORD")
+def releaseKeystoreFile = releaseKeystore ? rootProject.file(releaseKeystore) : null
+def hasReleaseSigning = releaseKeystoreFile?.isFile() &&
+        releaseStorePassword?.trim() &&
+        releaseKeyAlias?.trim() &&
+        releaseKeyPassword?.trim()
+
+// 防止 assembleRelease / bundleRelease 及聚合任务在缺少签名配置时静默产出未签名包。
+gradle.taskGraph.whenReady { graph ->
+    def releaseTaskPaths = [
+            ":app:assembleRelease",
+            ":app:bundleRelease",
+            ":app:packageRelease",
+    ]
+    def releaseRequested = graph.allTasks.any { task -> releaseTaskPaths.contains(task.path) }
+    if (releaseRequested && !hasReleaseSigning) {
+        throw new GradleException("Release signing is required: set LIZI_KEYSTORE_FILE, LIZI_KEYSTORE_PASSWORD, LIZI_KEY_ALIAS and LIZI_KEY_PASSWORD, and ensure the keystore file exists.")
+    }
+}
 
 android {
     namespace "com.lizi.ledger"
@@ -30,8 +48,8 @@ android {
 
     signingConfigs {
         release {
-            if (releaseKeystore && releaseStorePassword && releaseKeyAlias && releaseKeyPassword) {
-                storeFile file(releaseKeystore)
+            if (hasReleaseSigning) {
+                storeFile releaseKeystoreFile
                 storePassword releaseStorePassword
                 keyAlias releaseKeyAlias
                 keyPassword releaseKeyPassword
@@ -46,7 +64,7 @@ android {
         }
         release {
             minifyEnabled false
-            if (releaseKeystore && releaseStorePassword && releaseKeyAlias && releaseKeyPassword) {
+            if (hasReleaseSigning) {
                 signingConfig signingConfigs.release
             }
         }

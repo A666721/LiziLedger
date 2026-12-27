@@ -5,6 +5,9 @@ local.properties
 *.iml
 .idea/
 .DS_Store
+*.apk
+*.aab
+*.ap_
 
 # Signing material and local secrets (never commit these)
 *.jks
