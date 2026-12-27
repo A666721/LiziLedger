@@ -74,6 +74,18 @@ class RepositoryIntegrityTests(unittest.TestCase):
         app_version = html.split("const APP_VERSION = '", 1)[1].split("'", 1)[0]
         self.assertEqual(app_version, version_name, 'HTML APP_VERSION must match Gradle versionName')
 
+    def test_release_minification_preserves_webview_js_bridge(self):
+        gradle = (ROOT / "app/build.gradle").read_text(encoding="utf-8")
+        self.assertIn("minifyEnabled true", gradle)
+        rules = (ROOT / "app/proguard-rules.pro").read_text(encoding="utf-8")
+        for item in [
+            "JavascriptInterface",
+            "@android.webkit.JavascriptInterface <methods>",
+            "com.lizi.ledger.MainActivity$Bridge",
+            "com.lizi.ledger.MainActivity$*",
+        ]:
+            self.assertIn(item, rules, f"Missing R8 JS bridge keep rule: {item}")
+
     def test_android_network_and_webview_guardrails_remain_present(self):
         source = MAIN_JAVA.read_text(encoding="utf-8")
         required = [
