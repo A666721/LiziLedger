@@ -80,6 +80,10 @@ android {
     }
 }
 
+dependencies {
+    testImplementation "junit:junit:4.13.2"
+}
+
 tasks.register("verifySourceIntegrity", Exec) {
     group = "verification"
     description = "Checks that Android assets match the canonical HTML and validates source invariants."

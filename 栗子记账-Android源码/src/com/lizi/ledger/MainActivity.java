@@ -288,7 +288,7 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
-    private static String normalizeHost(String raw) {
+    static String normalizeHost(String raw) {
         String h = raw == null ? "" : raw.trim().toLowerCase(Locale.US);
         if (h.endsWith(".")) h = h.substring(0, h.length() - 1);
         if (h.length() > 253) return "";

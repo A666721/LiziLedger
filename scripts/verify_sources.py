@@ -111,6 +111,19 @@ class RepositoryIntegrityTests(unittest.TestCase):
             checked += 1
         self.assertGreater(checked, 0, "No inline JavaScript blocks were syntax-checked")
 
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed; HTML utility logic check skipped")
+    def test_html_utility_logic(self):
+        script = ROOT / "scripts" / "verify_html_logic.js"
+        self.assertTrue(script.is_file(), "Missing HTML utility test script")
+        result = subprocess.run(
+            ["node", str(script)],
+            text=True,
+            capture_output=True,
+            cwd=ROOT,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr[:4000])
+        self.assertIn("HTML utility checks passed", result.stdout)
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(RepositoryIntegrityTests)
