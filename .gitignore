@@ -12,5 +12,6 @@ local.properties
 # Signing material and local secrets (never commit these)
 *.jks
 *.keystore
+keystore/
 keystore.properties
 .env
