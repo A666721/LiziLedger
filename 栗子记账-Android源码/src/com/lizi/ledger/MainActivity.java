@@ -7,11 +7,15 @@ import android.content.ContentValues;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Insets;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.MediaStore;
 import android.view.View;
 import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -67,11 +71,32 @@ public class MainActivity extends Activity {
         Window win = getWindow();
         win.setStatusBarColor(0xFFF4F6FB);
         win.setNavigationBarColor(0xFFFFFFFF);
-        win.getDecorView().setSystemUiVisibility(
-                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        win.setNavigationBarContrastEnforced(false);
 
         webView = new WebView(this);
         webView.setBackgroundColor(0xFFF4F6FB);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Android 15（targetSdk 35）默认强制 edge-to-edge：内容绘制到状态栏/导航栏/刘海下方，
+            // 用 WindowInsets 给 WebView 留出安全内边距，并在软键盘弹出时缩进底部避免输入框被遮挡。
+            win.setDecorFitsSystemWindows(false);
+            WindowInsetsController controller = win.getInsetsController();
+            if (controller != null) {
+                int lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(lightBars, lightBars);
+            }
+            webView.setOnApplyWindowInsetsListener((v, insets) -> {
+                Insets bars = insets.getInsets(
+                        WindowInsets.Type.systemBars()
+                                | WindowInsets.Type.displayCutout()
+                                | WindowInsets.Type.ime());
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                return insets;
+            });
+        } else {
+            win.getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        }
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
