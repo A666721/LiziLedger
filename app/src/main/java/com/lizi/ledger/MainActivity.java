@@ -1,17 +1,23 @@
 package com.lizi.ledger;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.NotificationManager;
 import android.content.ClipData;
 import android.content.ContentValues;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.MediaStore;
+import android.provider.Settings;
+import android.speech.RecognizerIntent;
+import android.util.Base64;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -36,6 +42,7 @@ import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -48,13 +55,30 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import javax.crypto.Cipher;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.PBEKeySpec;
+import javax.crypto.spec.SecretKeySpec;
+
 public class MainActivity extends Activity {
     private static final int REQ_CHOOSER = 1001;
     private static final int REQ_EXPORT = 1002;
+    private static final int REQ_VOICE = 1003;
+    private static final int REQ_NOTIFY = 1004;
     private static final String ASSET_URL = "file:///android_asset/index.html";
     private static final String PREFS = "lizi_prefs";
     private static final String KEY_CLOUD_CUSTOM_HOST = "cloud_custom_host";
+    private static final String KEY_WEBDAV_HOST = "webdav_host";
+    private static final String KEY_WIDGET_SUMMARY = "widget_summary";
+    private static final String ENC_PREFIX = "LIZI-ENC1:";
+    private static final int PBKDF2_ITER = 120000;
     private static final int MAX_CLOUD_RESPONSE = 2 * 1024 * 1024;
+    private static final int MAX_WEBDAV_RESPONSE = 8 * 1024 * 1024;
+    static final String ACTION_WIDGET_ADD = "com.lizi.ledger.ACTION_WIDGET_ADD";
+    static final String ACTION_OPEN_TOOL = "com.lizi.ledger.ACTION_OPEN_TOOL";
+    static final String ACTION_OPEN_APP = "com.lizi.ledger.ACTION_OPEN_APP";
+    static final String EXTRA_TOOL = "open_tool";
     private static final Set<String> FIXED_CLOUD_HOSTS = Collections.unmodifiableSet(
             new HashSet<>(Arrays.asList("aip.baidubce.com", "ocr.tencentcloudapi.com")));
 
@@ -63,11 +87,17 @@ public class MainActivity extends Activity {
     private Uri cameraUri;
     private String pendingExportText;
     private String pendingExportOkMsg;
+    private boolean pageLoaded = false;
+    private boolean pendingOpenAdd = false;
+    private String pendingOpenTool = "";
     private final Map<String, String> cloudResponses = new ConcurrentHashMap<>();
+    private final Map<String, String> webdavResponses = new ConcurrentHashMap<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        ReminderReceiver.ensureChannel(this);
+        handleLaunchIntent(getIntent());
         Window win = getWindow();
         win.setStatusBarColor(0xFFF4F6FB);
         win.setNavigationBarColor(0xFFFFFFFF);
@@ -130,6 +160,12 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onPageFinished(WebView view, String url) {
+                pageLoaded = true;
+                runPendingWebAction();
+            }
+
+            @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri u = request.getUrl();
                 String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase(Locale.US);
@@ -156,6 +192,60 @@ public class MainActivity extends Activity {
         webView.addJavascriptInterface(new Bridge(), "LizhiNative");
         setContentView(webView);
         webView.loadUrl(ASSET_URL);
+    }
+
+    private void handleLaunchIntent(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        if (ACTION_WIDGET_ADD.equals(action)) {
+            pendingOpenAdd = true;
+            pendingOpenTool = "";
+        } else if (ACTION_OPEN_TOOL.equals(action)) {
+            String tool = intent.getStringExtra(EXTRA_TOOL);
+            if (tool != null && !tool.isEmpty()) {
+                pendingOpenTool = tool;
+                pendingOpenAdd = false;
+            }
+        }
+    }
+
+    private void runPendingWebAction() {
+        if (!pageLoaded || webView == null) return;
+        if (pendingOpenAdd) {
+            pendingOpenAdd = false;
+            webView.evaluateJavascript("window.__liziOpenAdd&&window.__liziOpenAdd()", null);
+        } else if (pendingOpenTool != null && !pendingOpenTool.isEmpty()) {
+            String tool = pendingOpenTool;
+            pendingOpenTool = "";
+            webView.evaluateJavascript(
+                    "window.__liziOpenTool&&window.__liziOpenTool(" + JSONObject.quote(tool) + ")",
+                    null);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleLaunchIntent(intent);
+        runPendingWebAction();
+    }
+
+    private void evaluateRefreshNotify() {
+        if (webView != null && pageLoaded) {
+            webView.evaluateJavascript("window.__liziRefreshNotify&&window.__liziRefreshNotify()", null);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_NOTIFY) {
+            boolean granted = grantResults != null && grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            Toast.makeText(this, granted ? "通知权限已开启" : "通知权限未开启", Toast.LENGTH_SHORT).show();
+            evaluateRefreshNotify();
+        }
     }
 
     private WebResourceResponse blockedResponse() {
@@ -221,6 +311,28 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQ_NOTIFY) {
+            evaluateRefreshNotify();
+            return;
+        }
+        if (requestCode == REQ_VOICE) {
+            if (resultCode == RESULT_OK && data != null && webView != null) {
+                ArrayList<String> results = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+                if (results != null && !results.isEmpty()) {
+                    String text = results.get(0);
+                    if (text != null && !text.trim().isEmpty()) {
+                        webView.evaluateJavascript(
+                                "window.__liziVoiceInput&&window.__liziVoiceInput(" + JSONObject.quote(text) + ")",
+                                null);
+                    } else {
+                        Toast.makeText(this, "没有听清，请再说一次", Toast.LENGTH_SHORT).show();
+                    }
+                } else {
+                    Toast.makeText(this, "没有听清，请再说一次", Toast.LENGTH_SHORT).show();
+                }
+            }
+            return;
+        }
         if (requestCode == REQ_CHOOSER) {
             if (fileCallback == null) return;
             Uri[] results = null;
@@ -295,6 +407,8 @@ public class MainActivity extends Activity {
             fileCallback = null;
         }
         cloudResponses.clear();
+        webdavResponses.clear();
+        pageLoaded = false;
         if (cameraUri != null) {
             try { getContentResolver().delete(cameraUri, null, null); } catch (Exception ignored) {}
             cameraUri = null;
@@ -404,6 +518,157 @@ public class MainActivity extends Activity {
             return cloudError("网络请求失败：" + (msg == null || msg.isEmpty() ? "请检查网络连接" : msg));
         } finally {
             if (conn != null) { try { conn.disconnect(); } catch (Exception ignored) {} }
+        }
+    }
+
+
+    private static String webdavError(String msg) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("ok", false);
+            o.put("error", msg);
+            return o.toString();
+        } catch (Exception e) {
+            return "{\"ok\":false,\"error\":\"WebDAV 请求失败\"}";
+        }
+    }
+
+    private String webdavRequestSync(String rawUrl, String method, String user, String pass,
+                                     String body, int timeoutMs) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(rawUrl == null ? "" : rawUrl);
+            if (!"https".equalsIgnoreCase(url.getProtocol())) return webdavError("WebDAV 仅支持 HTTPS");
+            String host = normalizeHost(url.getHost());
+            if (host.isEmpty()) return webdavError("WebDAV 地址格式不正确");
+            if (url.getPort() != -1 && url.getPort() != 443) return webdavError("仅支持 HTTPS 默认端口");
+            if (url.getUserInfo() != null) return webdavError("WebDAV 地址格式不正确");
+            String approved = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_WEBDAV_HOST, "");
+            if (!host.equals(approved)) return webdavError("未允许访问该 WebDAV 地址");
+            String m = (method == null ? "GET" : method.trim().toUpperCase(Locale.US));
+            if (!m.equals("GET") && !m.equals("PUT") && !m.equals("HEAD") && !m.equals("DELETE")) {
+                return webdavError("不支持的请求方式");
+            }
+            int timeout = Math.max(5000, Math.min(timeoutMs <= 0 ? 45000 : timeoutMs, 60000));
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(timeout);
+            conn.setReadTimeout(timeout);
+            conn.setRequestMethod(m);
+            conn.setInstanceFollowRedirects(false);
+            conn.setUseCaches(false);
+            conn.setRequestProperty("User-Agent", "LiziLedger/1.9.8 (Android)");
+            conn.setRequestProperty("Accept", "*/*");
+            String u = user == null ? "" : user;
+            String p = pass == null ? "" : pass;
+            if (!u.isEmpty() || !p.isEmpty()) {
+                String creds = u + ":" + p;
+                conn.setRequestProperty("Authorization",
+                        "Basic " + Base64.encodeToString(creds.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP));
+            }
+            if (m.equals("PUT")) {
+                byte[] payload = (body == null ? "" : body).getBytes(StandardCharsets.UTF_8);
+                conn.setDoOutput(true);
+                conn.setFixedLengthStreamingMode(payload.length);
+                conn.setRequestProperty("Content-Type", "text/plain; charset=utf-8");
+                OutputStream os = conn.getOutputStream();
+                try {
+                    os.write(payload);
+                    os.flush();
+                } finally {
+                    try { os.close(); } catch (Exception ignored) {}
+                }
+            }
+            int status = conn.getResponseCode();
+            InputStream is = (status >= 200 && status < 400) ? conn.getInputStream() : conn.getErrorStream();
+            String text = "";
+            if (is != null) {
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                try {
+                    byte[] buf = new byte[8192];
+                    int n, total = 0;
+                    while ((n = is.read(buf)) != -1) {
+                        total += n;
+                        if (total > MAX_WEBDAV_RESPONSE) return webdavError("远端文件过大（超过 8MB）");
+                        bos.write(buf, 0, n);
+                    }
+                    text = bos.toString("UTF-8");
+                } finally {
+                    try { is.close(); } catch (Exception ignored) {}
+                }
+            }
+            JSONObject ret = new JSONObject();
+            ret.put("ok", true);
+            ret.put("status", status);
+            ret.put("body", text);
+            return ret.toString();
+        } catch (SocketTimeoutException e) {
+            return webdavError("请求超时，请检查网络");
+        } catch (Exception e) {
+            String msg = e.getMessage();
+            return webdavError("网络请求失败：" + (msg == null || msg.isEmpty() ? "请检查网络连接" : msg));
+        } finally {
+            if (conn != null) { try { conn.disconnect(); } catch (Exception ignored) {} }
+        }
+    }
+
+    private static SecretKeySpec deriveAesKey(String password, byte[] salt, int iterations) throws Exception {
+        PBEKeySpec spec = new PBEKeySpec(password.toCharArray(), salt, iterations, 256);
+        try {
+            SecretKeyFactory skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+            byte[] key = skf.generateSecret(spec).getEncoded();
+            return new SecretKeySpec(key, "AES");
+        } finally {
+            spec.clearPassword();
+        }
+    }
+
+    private static String encryptBackupPayload(String password, String plain) {
+        if (password == null || password.isEmpty() || plain == null) return "";
+        try {
+            byte[] salt = new byte[16];
+            byte[] iv = new byte[12];
+            SecureRandom sr = new SecureRandom();
+            sr.nextBytes(salt);
+            sr.nextBytes(iv);
+            SecretKeySpec key = deriveAesKey(password, salt, PBKDF2_ITER);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv));
+            byte[] ct = cipher.doFinal(plain.getBytes(StandardCharsets.UTF_8));
+            JSONObject obj = new JSONObject();
+            obj.put("v", 1);
+            obj.put("kdf", "PBKDF2-SHA256");
+            obj.put("iter", PBKDF2_ITER);
+            obj.put("salt", Base64.encodeToString(salt, Base64.NO_WRAP));
+            obj.put("iv", Base64.encodeToString(iv, Base64.NO_WRAP));
+            obj.put("ct", Base64.encodeToString(ct, Base64.NO_WRAP));
+            String wrapped = Base64.encodeToString(obj.toString().getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+            return ENC_PREFIX + wrapped;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static String decryptBackupPayload(String password, String payload) {
+        if (password == null || password.isEmpty() || payload == null) return "";
+        try {
+            String p = payload.trim();
+            if (!p.startsWith(ENC_PREFIX)) return "";
+            String json = new String(Base64.decode(p.substring(ENC_PREFIX.length()).trim(), Base64.DEFAULT),
+                    StandardCharsets.UTF_8);
+            JSONObject obj = new JSONObject(json);
+            if (obj.optInt("v", 1) != 1) return "";
+            int iter = obj.optInt("iter", PBKDF2_ITER);
+            if (iter < 1000 || iter > 600000) return "";
+            byte[] salt = Base64.decode(obj.optString("salt", ""), Base64.DEFAULT);
+            byte[] iv = Base64.decode(obj.optString("iv", ""), Base64.DEFAULT);
+            byte[] ct = Base64.decode(obj.optString("ct", ""), Base64.DEFAULT);
+            if (salt.length < 8 || iv.length < 12 || ct.length < 16) return "";
+            SecretKeySpec key = deriveAesKey(password, salt, iter);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
+            return new String(cipher.doFinal(ct), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return "";
         }
     }
 
@@ -517,6 +782,182 @@ public class MainActivity extends Activity {
             if (reqId == null) return "";
             String res = cloudResponses.remove(reqId);
             return res == null ? "" : res;
+        }
+
+        @JavascriptInterface
+        public boolean areNotificationsEnabled() {
+            return ReminderReceiver.canNotify(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void requestNotificationPermission() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                                    == PackageManager.PERMISSION_GRANTED) {
+                                Toast.makeText(MainActivity.this, "通知权限已开启", Toast.LENGTH_SHORT).show();
+                                evaluateRefreshNotify();
+                            } else {
+                                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFY);
+                            }
+                        } else {
+                            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                            if (nm != null && nm.areNotificationsEnabled()) {
+                                Toast.makeText(MainActivity.this, "通知权限已开启", Toast.LENGTH_SHORT).show();
+                                evaluateRefreshNotify();
+                            } else {
+                                Intent i = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                                i.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+                                startActivityForResult(i, REQ_NOTIFY);
+                            }
+                        }
+                    } catch (Exception e) {
+                        Toast.makeText(MainActivity.this, "无法打开通知设置", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void notifyNow(final String id, final String title, final String message) {
+            try {
+                String key = (id == null || id.isEmpty()) ? "lizi_notice" : id;
+                ReminderReceiver.showNotification(MainActivity.this, key, title, message,
+                        ReminderReceiver.toolForId(key));
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void scheduleReminder(String id, long triggerAt, String title, String message) {
+            try {
+                if (id == null || id.isEmpty()) return;
+                String t = ReminderReceiver.safeText(title, 60);
+                String m = ReminderReceiver.safeText(message, 240);
+                ReminderScheduler.schedule(MainActivity.this, id, triggerAt, t, m);
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void cancelRemindersWithPrefix(String prefix) {
+            try {
+                ReminderScheduler.cancelPrefix(MainActivity.this, prefix);
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void updateWidgetSummary(String json) {
+            if (json == null || json.length() > 4096) return;
+            try {
+                new JSONObject(json);
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putString(KEY_WIDGET_SUMMARY, json).apply();
+                WidgetProvider.updateAllWidgets(getApplicationContext());
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void startVoiceInput() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN");
+                        i.putExtra(RecognizerIntent.EXTRA_PROMPT, "说一句话，如：午餐花了25元");
+                        i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+                        startActivityForResult(i, REQ_VOICE);
+                    } catch (Exception e) {
+                        Toast.makeText(MainActivity.this,
+                                "设备没有可用的语音识别服务，请在系统设置中安装语音输入",
+                                Toast.LENGTH_LONG).show();
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public boolean approveWebdavHost(final String rawHost) {
+            final String host = normalizeHost(rawHost);
+            if (host.isEmpty()) return false;
+            SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+            if (host.equals(sp.getString(KEY_WEBDAV_HOST, ""))) return true;
+            if (isFinishing() || isDestroyed()) return false;
+            final boolean[] result = {false};
+            final CountDownLatch latch = new CountDownLatch(1);
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("允许访问 WebDAV 备份地址？")
+                                .setMessage("即将连接：\n" + host + "\n\n只有你主动点击上传、恢复或测试连接时才会访问该地址；备份会先在本机加密。")
+                                .setPositiveButton("允许", new DialogInterface.OnClickListener() {
+                                    @Override public void onClick(DialogInterface d, int w) { result[0] = true; latch.countDown(); }
+                                })
+                                .setNegativeButton("拒绝", new DialogInterface.OnClickListener() {
+                                    @Override public void onClick(DialogInterface d, int w) { result[0] = false; latch.countDown(); }
+                                })
+                                .setOnCancelListener(new DialogInterface.OnCancelListener() {
+                                    @Override public void onCancel(DialogInterface d) { result[0] = false; latch.countDown(); }
+                                })
+                                .setOnDismissListener(new DialogInterface.OnDismissListener() {
+                                    @Override public void onDismiss(DialogInterface d) { latch.countDown(); }
+                                })
+                                .show();
+                    } catch (Exception e) {
+                        result[0] = false;
+                        latch.countDown();
+                    }
+                }
+            });
+            try { latch.await(90, TimeUnit.SECONDS); } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+            if (result[0]) getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putString(KEY_WEBDAV_HOST, host).apply();
+            return result[0];
+        }
+
+        @JavascriptInterface
+        public void webdavRequestAsync(final String reqId, final String rawUrl, final String method,
+                                       final String user, final String pass, final String body,
+                                       final int timeoutMs) {
+            if (reqId == null || reqId.isEmpty()) return;
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    String res = webdavRequestSync(rawUrl, method, user, pass, body, timeoutMs);
+                    if (webView == null || isFinishing() || isDestroyed()) return;
+                    if (webdavResponses.size() > 20) webdavResponses.clear();
+                    webdavResponses.put(reqId, res);
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            if (webView == null) return;
+                            String js = "window.__liziWebdavResponse&&window.__liziWebdavResponse("
+                                    + JSONObject.quote(reqId) + ")";
+                            webView.evaluateJavascript(js, null);
+                        }
+                    });
+                }
+            }).start();
+        }
+
+        @JavascriptInterface
+        public String takeWebdavResponse(String reqId) {
+            if (reqId == null) return "";
+            String res = webdavResponses.remove(reqId);
+            return res == null ? "" : res;
+        }
+
+        @JavascriptInterface
+        public String encryptBackupText(String password, String plain) {
+            return encryptBackupPayload(password, plain);
+        }
+
+        @JavascriptInterface
+        public String decryptBackupText(String password, String payload) {
+            return decryptBackupPayload(password, payload);
         }
     }
 }
