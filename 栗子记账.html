@@ -9982,14 +9982,28 @@ function fxApplySyncResult(result, switchToAuto){
   const meta = state.meta;
   const clean = sanitizeFxRatesValue(result && result.rates);
   if (!Object.keys(clean).length) throw new Error('汇率数据为空');
+  const old = {
+    fxAutoRates: meta.fxAutoRates,
+    fxRateDate: meta.fxRateDate,
+    fxSyncAt: meta.fxSyncAt,
+    fxSource: meta.fxSource,
+    fxMode: meta.fxMode
+  };
   meta.fxAutoRates = clean;
   meta.fxRateDate = result.date || '';
   meta.fxSyncAt = Number.isFinite(result.fetchedAt) && result.fetchedAt > 0 ? result.fetchedAt : Date.now();
   meta.fxSource = result.source || FX_API_SOURCE;
   if (switchToAuto) meta.fxMode = 'auto';
-  save();
+  if (!save({ silent: true })) {
+    Object.assign(meta, old);
+    toast('汇率已获取，但本地保存失败，请检查设备存储空间');
+    if (ui.tool === 'fx') renderToolPage();
+    render();
+    return false;
+  }
   if (ui.tool === 'fx') renderToolPage();
   render();
+  return true;
 }
 function fxMaybeAutoSync(){
   const meta = state.meta || {};
@@ -10044,11 +10058,12 @@ function fxSyncNow(options){
   };
   fxSyncTimeout = setTimeout(function(){
     if (!fxSyncPending || !fxSyncWaiter) return;
+    fxSyncTimeout = null;
     fxSyncPending = false;
     fxSyncWaiter = null;
     if (!opts.silent) toast('汇率同步超时，请稍后再试');
     if (ui.tool === 'fx') renderToolPage();
-  }, 45000);
+  }, 65000);
   fxSyncAttempt(fxSyncWaiter);
   return true;
 }
@@ -10072,8 +10087,8 @@ if (typeof window !== 'undefined') {
       const waiter = fxSyncWaiter;
       fxSyncWaiter = null;
       try {
-        fxApplySyncResult(parsed, waiter.switchToAuto);
-        if (!waiter.silent) toast('汇率同步成功（' + parsed.source + '）' + (waiter.switchToAuto ? '，已切换为自动汇率' : ''));
+        const applied = fxApplySyncResult(parsed, waiter.switchToAuto);
+        if (applied && !waiter.silent) toast('汇率同步成功（' + parsed.source + '）' + (waiter.switchToAuto ? '，已切换为自动汇率' : ''));
       } catch(e) {
         if (!waiter.silent) toast('汇率同步失败：' + (e && e.message ? e.message : '数据无效'));
         if (ui.tool === 'fx') renderToolPage();

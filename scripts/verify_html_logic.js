@@ -992,8 +992,9 @@ assert.strictEqual(nativeStartCalls, 1);
 // 8.5 多来源汇率同步：响应转换、24 小时过期、失败回退、手动/自动双数据互不覆盖
 const fxSandbox = { state: { meta: { fxRates: { USD: 7.2 }, fxAutoRates: { EUR: 7.8 }, fxMode: 'manual', fxAutoSync: false, fxRateDate: '', fxSyncAt: 0, fxSource: '' } }, toasts: [], ui: { tool: 'other' } };
 fxSandbox.window = fxSandbox;
-fxSandbox.setTimeout = function(){ return 1; };
-fxSandbox.clearTimeout = function(){};
+let fxFakeTimers = [];
+fxSandbox.setTimeout = function(fn){ fxFakeTimers.push(fn); return fxFakeTimers.length; };
+fxSandbox.clearTimeout = function(id){ if (id > 0) fxFakeTimers[id - 1] = null; };
 vm.createContext(fxSandbox);
 vm.runInContext([
   extractConst(appScript, 'FX_API_SOURCE'),
@@ -1032,7 +1033,8 @@ for (let i = fxRespStart; i < appScript.length; i++) {
 }
 assert(fxRespEnd > fxRespStart, 'window.__liziFxResponse body not closed');
 vm.runInContext(appScript.slice(fxRespStart, fxRespEnd) + ';', fxSandbox);
-fxSandbox.save = function(){};
+let fxSaveResult = true;
+fxSandbox.save = function(){ return fxSaveResult; };
 fxSandbox.render = function(){};
 fxSandbox.renderToolPage = function(){};
 fxSandbox.toast = function(msg){ fxSandbox.toasts.push(msg); };
@@ -1131,5 +1133,57 @@ assert.strictEqual(JSON.stringify(fxSandbox.state.meta.fxAutoRates), fxAutoBefor
 assert.strictEqual(fxSandbox.state.meta.fxRates.USD, 7.2);
 assert.strictEqual(vm.runInContext('fxSyncPending', fxSandbox), false);
 assert(fxSandbox.toasts.some(function(t){ return t.indexOf('汇率同步失败') >= 0; }));
+
+// 保存失败时回滚自动汇率/日期/来源/模式，手动汇率不变且不提示同步成功
+fxSandbox.state.meta = { fxRates: { USD: 7.2 }, fxAutoRates: { EUR: 7.8 }, fxMode: 'manual', fxAutoSync: false, fxRateDate: '2026-12-27', fxSyncAt: fxNow, fxSource: 'old-source' };
+fxSaveResult = false;
+fxSandbox.toasts = [];
+const fxSaveFailed = fxSandbox.fxApplySyncResult(parsedFx, true);
+assert.strictEqual(fxSaveFailed, false);
+assert.strictEqual(fxSandbox.state.meta.fxAutoRates.EUR, 7.8);
+assert.strictEqual(fxSandbox.state.meta.fxAutoRates.USD, undefined);
+assert.strictEqual(fxSandbox.state.meta.fxMode, 'manual');
+assert.strictEqual(fxSandbox.state.meta.fxRateDate, '2026-12-27');
+assert.strictEqual(fxSandbox.state.meta.fxSyncAt, fxNow);
+assert.strictEqual(fxSandbox.state.meta.fxSource, 'old-source');
+assert.strictEqual(fxSandbox.state.meta.fxRates.USD, 7.2);
+assert(fxSandbox.toasts.some(function(t){ return t.indexOf('本地保存失败') >= 0; }));
+assert(!fxSandbox.toasts.some(function(t){ return t.indexOf('汇率同步成功') >= 0; }));
+
+fxProviderCalls = [];
+fxSandbox.toasts = [];
+fxSandbox.fxSyncNow({ silent: false, switchToAuto: true });
+fxNativeResponse = JSON.stringify({ ok: true, status: 200, body: JSON.stringify({ base: 'CNY', date: '2026-12-28', rates: { USD: 0.15 } }) });
+fxSandbox.__liziFxResponse(fxLastReqId);
+assert.strictEqual(fxSandbox.state.meta.fxAutoRates.EUR, 7.8);
+assert.strictEqual(fxSandbox.state.meta.fxMode, 'manual');
+assert(fxSandbox.toasts.some(function(t){ return t.indexOf('本地保存失败') >= 0; }));
+assert(!fxSandbox.toasts.some(function(t){ return t.indexOf('汇率同步成功') >= 0; }), 'save failure must not toast sync success');
+fxSaveResult = true;
+
+// 总超时 65 秒：超时清理状态、迟到的旧回调被忽略、可重新发起同步
+fxSandbox.state.meta = { fxRates: { USD: 7.2 }, fxAutoRates: { JPY: 0.048 }, fxMode: 'manual', fxAutoSync: false, fxRateDate: '2026-12-27', fxSyncAt: fxNow, fxSource: 'old' };
+fxProviderCalls = [];
+fxSandbox.toasts = [];
+fxFakeTimers = [];
+fxSandbox.fxSyncNow({ silent: false, switchToAuto: true });
+const fxTimeoutProvider = fxProviderCalls[fxProviderCalls.length - 1];
+const fxTimeoutReqId = fxLastReqId;
+const fxTimeoutFn = fxFakeTimers[fxFakeTimers.length - 1];
+assert.strictEqual(fxTimeoutProvider, 'frankfurter');
+assert.strictEqual(typeof fxTimeoutFn, 'function');
+fxTimeoutFn();
+assert.strictEqual(vm.runInContext('fxSyncPending', fxSandbox), false);
+assert(fxSandbox.toasts.some(function(t){ return t.indexOf('超时') >= 0; }));
+const fxOldAuto = JSON.stringify(fxSandbox.state.meta.fxAutoRates);
+fxNativeResponse = JSON.stringify({ ok: true, status: 200, body: JSON.stringify({ base: 'CNY', date: '2026-12-28', rates: { USD: 0.15 } }) });
+fxSandbox.__liziFxResponse(fxTimeoutReqId);
+assert.strictEqual(JSON.stringify(fxSandbox.state.meta.fxAutoRates), fxOldAuto);
+assert.strictEqual(fxSandbox.state.meta.fxMode, 'manual');
+fxProviderCalls = [];
+fxSandbox.fxSyncNow({ silent: true, switchToAuto: false });
+assert.strictEqual(fxProviderCalls.length, 1, 'timeout must allow a fresh sync request');
+const fxRetryTimeout = fxFakeTimers[fxFakeTimers.length - 1];
+if (typeof fxRetryTimeout === 'function') fxRetryTimeout();
 
 console.log('HTML data-loss regression checks passed');

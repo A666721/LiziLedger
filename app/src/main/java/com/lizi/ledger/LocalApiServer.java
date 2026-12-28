@@ -70,6 +70,7 @@ final class LocalApiServer {
     private final int port;
     private final String token;
     private final JsBridge jsBridge;
+    private final int socketTimeoutMs;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private volatile ServerSocket serverSocket;
     private volatile Thread acceptThread;
@@ -82,10 +83,15 @@ final class LocalApiServer {
     }
 
     LocalApiServer(VersionProvider versionProvider, int port, String token, JsBridge jsBridge) {
+        this(versionProvider, port, token, jsBridge, 15000);
+    }
+
+    LocalApiServer(VersionProvider versionProvider, int port, String token, JsBridge jsBridge, int socketTimeoutMs) {
         this.versionProvider = versionProvider;
         this.port = port;
         this.token = token == null ? "" : token;
         this.jsBridge = jsBridge;
+        this.socketTimeoutMs = socketTimeoutMs > 0 ? socketTimeoutMs : 15000;
     }
 
     boolean isRunning() {
@@ -161,7 +167,7 @@ final class LocalApiServer {
 
     private void handle(Socket socket) {
         try {
-            socket.setSoTimeout(15000);
+            socket.setSoTimeout(socketTimeoutMs);
             InputStream in = socket.getInputStream();
             OutputStream out = socket.getOutputStream();
 
@@ -195,10 +201,19 @@ final class LocalApiServer {
             if (contentLength > 0) {
                 byte[] buf = new byte[contentLength];
                 int read = 0;
-                while (read < contentLength) {
-                    int n = in.read(buf, read, contentLength - read);
-                    if (n < 0) break;
-                    read += n;
+                try {
+                    while (read < contentLength) {
+                        int n = in.read(buf, read, contentLength - read);
+                        if (n < 0) {
+                            writeJson(out, 400, error("incomplete_body"));
+                            return;
+                        }
+                        if (n == 0) continue;
+                        read += n;
+                    }
+                } catch (SocketTimeoutException e) {
+                    writeJson(out, 400, error("incomplete_body"));
+                    return;
                 }
                 body = new String(buf, 0, read, StandardCharsets.UTF_8);
             }

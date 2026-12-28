@@ -135,9 +135,15 @@ class RepositoryIntegrityTests(unittest.TestCase):
             'ThreadPoolExecutor.AbortPolicy',
             'window.__liziApiHandle',
             'interface JsBridge',
+            'error("incomplete_body")',
+            'if (n < 0) {',
+            'catch (SocketTimeoutException e)',
         ]
         for item in required:
             self.assertIn(item, api, f"Missing local API guardrail: {item}")
+        socket_tests = (ROOT / "app" / "src" / "test" / "java" / "com" / "lizi" / "ledger" / "LocalApiServerSocketTest.java").read_text(encoding="utf-8")
+        self.assertIn("incompleteBodyReturns400WithoutCallingBridge", socket_tests)
+        self.assertIn("shutdownOutput()", socket_tests)
         self.assertNotIn("newCachedThreadPool", api, "Local API thread pool must stay bounded")
         self.assertNotIn("URLDecoder", api, "URL query token authentication must not be accepted")
         self.assertNotIn("query.split", api, "Authorization must only come from request headers")
@@ -212,6 +218,10 @@ class RepositoryIntegrityTests(unittest.TestCase):
             "全部来源失败时不会覆盖已有汇率",
             "fxStartAutoSyncTimer();",
             "if (ui.tool === 'fx') fxMaybeAutoSync();",
+            "if (!save({ silent: true })) {",
+            "Object.assign(meta, old);",
+            "汇率已获取，但本地保存失败，请检查设备存储空间",
+            "}, 65000);",
         ]:
             self.assertIn(item, html, f"Missing FX frontend guardrail: {item}")
         self.assertNotIn("api.frankfurter.app", html, "Use the current official api.frankfurter.dev endpoint")

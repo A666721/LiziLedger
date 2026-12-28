@@ -127,6 +127,62 @@ public class LocalApiServerSocketTest {
         }
     }
 
+    @Test public void incompleteBodyReturns400WithoutCallingBridge() throws Exception {
+        FakeBridge bridge = new FakeBridge();
+        int port = freeLoopbackPort();
+        LocalApiServer server = new LocalApiServer(new LocalApiServer.VersionProvider() {
+            @Override public String versionName() { return "9.9.9"; }
+        }, port, TOKEN, bridge, 500);
+        assertTrue(server.start());
+        try {
+            String jsonBody = "{\"amount\":12.5,\"note\":\"ok\"}";
+            RawResponse valid = send(port, "POST /api/records HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                    + "Authorization: Bearer " + TOKEN + "\r\nContent-Type: application/json\r\n"
+                    + "Content-Length: " + jsonBody.getBytes(StandardCharsets.UTF_8).length + "\r\n\r\n" + jsonBody);
+            assertEquals(200, valid.status);
+            assertEquals(1, bridge.calls.get());
+            assertTrue(bridge.lastJs.get().contains("\\\"amount\\\":12.5"));
+            assertTrue(bridge.lastJs.get().contains("\\\"note\\\":\\\"ok\\\""));
+
+            String partial = "{\"amount\":12.5";
+            String headers = "POST /api/records HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                    + "Authorization: Bearer " + TOKEN + "\r\nContent-Type: application/json\r\n"
+                    + "Content-Length: " + jsonBody.getBytes(StandardCharsets.UTF_8).length + "\r\n\r\n";
+
+            // Content-Length exceeds the bytes actually sent, then the client closes its write side.
+            try (Socket socket = new Socket()) {
+                socket.connect(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 2000);
+                OutputStream out = socket.getOutputStream();
+                out.write((headers + partial).getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                socket.shutdownOutput();
+                RawResponse eof = readResponse(socket);
+                assertEquals(400, eof.status);
+                assertTrue(eof.body.contains("\"error\":\"incomplete_body\""));
+                assertFalse(eof.body.contains("internal_error"));
+            }
+            assertEquals(1, bridge.calls.get());
+
+            // Client stays connected: the server's read timeout must also be classified as incomplete_body.
+            try (Socket socket = new Socket()) {
+                socket.connect(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 2000);
+                OutputStream out = socket.getOutputStream();
+                out.write((headers + partial).getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                RawResponse timedOut = readResponse(socket);
+                assertEquals(400, timedOut.status);
+                assertTrue(timedOut.body.contains("\"error\":\"incomplete_body\""));
+                assertFalse(timedOut.body.contains("internal_error"));
+            }
+            assertEquals(1, bridge.calls.get());
+
+            RawResponse alive = send(port, "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+            assertEquals(200, alive.status);
+        } finally {
+            server.stop();
+        }
+    }
+
     @Test public void socketRejectsBadInputsAndKeepsServing() throws Exception {
         FakeBridge bridge = new FakeBridge();
         bridge.response = "{\"ok\":false,\"status\":404,\"error\":\"not_found\"}";
