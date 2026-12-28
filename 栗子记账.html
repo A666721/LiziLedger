@@ -10102,20 +10102,34 @@ if (typeof window !== 'undefined') {
 }
 function fxSetMode(mode){
   const meta = state.meta;
+  const oldMode = meta.fxMode;
   if (mode === 'auto') {
     if (!fxHasAutoRates()) { toast('请先点击「立即同步」获取自动汇率'); return; }
     meta.fxMode = 'auto';
   } else {
     meta.fxMode = 'manual';
   }
-  save(); renderToolPage(); render();
+  if (!save({ silent: true })) {
+    meta.fxMode = oldMode;
+    renderToolPage(); render();
+    toast('保存失败：设备存储空间不足，汇率模式未切换');
+    return;
+  }
+  renderToolPage(); render();
   toast('已切换为' + (meta.fxMode === 'auto' ? '自动汇率' : '手动汇率'));
 }
 function fxToggleAutoSync(){
   const meta = state.meta;
   if (!meta.fxAutoSync && !fxNative()) { toast('当前环境不支持自动同步（需 Android App）'); return; }
+  const oldAutoSync = meta.fxAutoSync;
   meta.fxAutoSync = !meta.fxAutoSync;
-  save(); renderToolPage(); render();
+  if (!save({ silent: true })) {
+    meta.fxAutoSync = oldAutoSync;
+    renderToolPage(); render();
+    toast('保存失败：设备存储空间不足，自动同步设置未保存');
+    return;
+  }
+  renderToolPage(); render();
   toast('自动同步已' + (meta.fxAutoSync ? '开启' : '关闭'));
   if (meta.fxAutoSync) fxMaybeAutoSync();
 }
@@ -10204,56 +10218,53 @@ function fxCalcFromForm(){
 function fxAddRateFromForm(){
   const code = String(($('#fxCodeInput') || {}).value || '').trim().toUpperCase();
   const rate = parseFloat(($('#fxRateInput') || {}).value || '');
-
-  if (!/^[A-Z]{2,6}$/.test(code)) {
-    toast('币种代码需为 2-6 位字母，如 USD');
-    return;
-  }
-  if (!isFinite(rate) || rate <= 0) {
-    toast('请输入大于 0 的汇率');
-    return;
-  }
-
-  const oldRates = state.meta.fxRates;
-  const hadOldRate = !!oldRates &&
-    Object.prototype.hasOwnProperty.call(oldRates, code);
-  const oldRate = hadOldRate ? oldRates[code] : undefined;
-  const newRate = Math.round(rate * 1000000) / 1000000;
-
+  if (!/^[A-Z]{2,6}$/.test(code)) { toast('币种代码需为 2-6 位字母，如 USD'); return; }
+  if (!isFinite(rate) || rate <= 0) { toast('请输入大于 0 的汇率'); return; }
+  const oldFxCode = toolState.fxCode;
+  const prevRates = state.meta.fxRates && typeof state.meta.fxRates === 'object' ? Object.assign({}, state.meta.fxRates) : null;
   state.meta.fxRates = state.meta.fxRates || {};
-  state.meta.fxRates[code] = newRate;
-
-  if (!save()) {
-    if (oldRates) {
-      if (hadOldRate) {
-        oldRates[code] = oldRate;
-      } else {
-        delete oldRates[code];
-      }
-      state.meta.fxRates = oldRates;
-    } else {
-      delete state.meta.fxRates;
-    }
+  state.meta.fxRates[code] = Math.round(rate * 1000000) / 1000000;
+  if (fxActiveMode() === 'manual') toolState.fxCode = code;
+  if (!save({ silent: true })) {
+    if (prevRates === null) delete state.meta.fxRates;
+    else state.meta.fxRates = prevRates;
+    toolState.fxCode = oldFxCode;
+    renderToolPage(); render();
+    toast('保存失败：设备存储空间不足，手动汇率未保存');
     return;
   }
-
-  if (fxActiveMode() === 'manual') toolState.fxCode = code;
-
-  renderToolPage();
-  render();
-  toast('已保存手动汇率 1 ' + code + ' = ¥' + newRate);
+  renderToolPage(); render();
+  toast('已保存手动汇率 1 ' + code + ' = ¥' + state.meta.fxRates[code]);
 }
 function fxDelRate(code){
   if (!state.meta.fxRates || !state.meta.fxRates[code]) return;
+  const oldRate = state.meta.fxRates[code];
+  const oldFxCode = toolState.fxCode;
+  const oldMode = fxActiveMode();
   delete state.meta.fxRates[code];
-  if (fxActiveMode() === 'manual' && toolState.fxCode === code) toolState.fxCode = '';
-  save(); renderToolPage(); render();
+  if (oldMode === 'manual' && toolState.fxCode === code) toolState.fxCode = '';
+  if (!save({ silent: true })) {
+    state.meta.fxRates[code] = oldRate;
+    toolState.fxCode = oldFxCode;
+    renderToolPage(); render();
+    toast('删除失败：设备存储空间不足，手动汇率未删除');
+    return;
+  }
+  renderToolPage(); render();
   toast('已删除手动汇率 ' + code);
 }
 function fxLoadPreset(){
+  const prevRates = state.meta.fxRates && typeof state.meta.fxRates === 'object' ? Object.assign({}, state.meta.fxRates) : null;
   state.meta.fxRates = state.meta.fxRates || {};
   Object.keys(FX_PRESET).forEach(function(c){ if (!(state.meta.fxRates[c] > 0)) state.meta.fxRates[c] = FX_PRESET[c]; });
-  save(); renderToolPage(); render();
+  if (!save({ silent: true })) {
+    if (prevRates === null) delete state.meta.fxRates;
+    else state.meta.fxRates = prevRates;
+    renderToolPage(); render();
+    toast('保存失败：设备存储空间不足，示例汇率未载入');
+    return;
+  }
+  renderToolPage(); render();
   toast('已载入示例手动汇率，可按实际修改');
 }
 

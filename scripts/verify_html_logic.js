@@ -1002,7 +1002,9 @@ vm.runInContext([
   extractConst(appScript, 'FX_FIAT_CODES'),
   extractConst(appScript, 'FX_SYNC_INTERVAL_MS'),
   extractConst(appScript, 'FX_SYNC_CHECK_MS'),
+  extractConst(appScript, 'FX_PRESET'),
   'let fxSyncPending = false; let fxSyncWaiter = null; let fxSyncTimeout = null; let fxSyncSeq = 0;',
+  'let toolState = { fxCode: "" }; let fxMaybeAutoSyncCalls = 0; let fxMaybeAutoSync = function(){ fxMaybeAutoSyncCalls++; };',
   extractFunction(appScript, 'sanitizeFxRatesValue'),
   extractFunction(appScript, 'fxManualRates'),
   extractFunction(appScript, 'fxAutoRates'),
@@ -1020,8 +1022,11 @@ vm.runInContext([
   extractFunction(appScript, 'fxSyncFinishFailure'),
   extractFunction(appScript, 'fxSyncAttempt'),
   extractFunction(appScript, 'fxSyncNow'),
+  extractFunction(appScript, 'fxSetMode'),
+  extractFunction(appScript, 'fxToggleAutoSync'),
   extractFunction(appScript, 'fxAddRateFromForm'),
-  'let toolState = { fxCode: "" };'
+  extractFunction(appScript, 'fxDelRate'),
+  extractFunction(appScript, 'fxLoadPreset')
 ].join('\n'), fxSandbox);
 const fxRespStart = appScript.indexOf('window.__liziFxResponse = function(reqId){');
 assert(fxRespStart >= 0, 'window.__liziFxResponse assignment not found');
@@ -1036,12 +1041,7 @@ for (let i = fxRespStart; i < appScript.length; i++) {
 assert(fxRespEnd > fxRespStart, 'window.__liziFxResponse body not closed');
 vm.runInContext(appScript.slice(fxRespStart, fxRespEnd) + ';', fxSandbox);
 let fxSaveResult = true;
-let fxPersistedRates = null;
-fxSandbox.save = function(){
-  if (!fxSaveResult) return false;
-  fxPersistedRates = JSON.parse(JSON.stringify(fxSandbox.state.meta.fxRates || {}));
-  return true;
-};
+fxSandbox.save = function(){ return fxSaveResult; };
 fxSandbox.render = function(){};
 fxSandbox.renderToolPage = function(){};
 fxSandbox.toast = function(msg){ fxSandbox.toasts.push(msg); };
@@ -1195,54 +1195,102 @@ assert.strictEqual(fxProviderCalls.length, 1, 'timeout must allow a fresh sync r
 const fxRetryTimeout = fxFakeTimers[fxFakeTimers.length - 1];
 if (typeof fxRetryTimeout === 'function') fxRetryTimeout();
 
-// 8.6 手动汇率保存失败回归：不落库、不污染内存、不改选中币种、不提示成功；正常新增/更新可持久化
+// 手动汇率/设置保存失败：回滚内存与状态，不提示成功；保存成功后才提示
 fxSandbox.state.meta = { fxRates: { USD: 7.2 }, fxAutoRates: { EUR: 7.8 }, fxMode: 'manual', fxAutoSync: false, fxRateDate: '', fxSyncAt: 0, fxSource: '' };
 vm.runInContext('toolState = { fxCode: "USD" };', fxSandbox);
 fxSandbox.__els['#fxCodeInput'] = { value: 'JPY' };
 fxSandbox.__els['#fxRateInput'] = { value: '0.05' };
 fxSaveResult = false;
-fxPersistedRates = null;
 fxSandbox.toasts = [];
 fxSandbox.fxAddRateFromForm();
-assert.strictEqual(fxSandbox.state.meta.fxRates.JPY, undefined, '新增 JPY 保存失败时不能留在内存');
-assert.strictEqual(fxSandbox.state.meta.fxRates.USD, 7.2, '新增失败不能改动已有汇率');
-assert.strictEqual(fxPersistedRates, null, '保存失败不能写入持久化数据');
-assert.strictEqual(vm.runInContext('toolState.fxCode', fxSandbox), 'USD', '保存失败不能改变当前选中币种');
-assert(!fxSandbox.toasts.some(function(t){ return t.indexOf('已保存手动汇率') >= 0; }), '保存失败不能显示成功提示');
+assert.strictEqual(fxSandbox.state.meta.fxRates.USD, 7.2);
+assert.strictEqual(fxSandbox.state.meta.fxRates.JPY, undefined, 'failed manual save must not keep new rate in memory');
+assert.strictEqual(vm.runInContext('toolState.fxCode', fxSandbox), 'USD', 'failed manual save must restore selected code');
+assert(fxSandbox.toasts.some(function(t){ return t.indexOf('手动汇率未保存') >= 0; }));
+assert(!fxSandbox.toasts.some(function(t){ return t.indexOf('已保存手动汇率') >= 0; }), 'failed manual save must not toast success');
+fxSaveResult = true;
+fxSandbox.toasts = [];
+fxSandbox.fxAddRateFromForm();
+assert.strictEqual(fxSandbox.state.meta.fxRates.JPY, 0.05);
+assert(fxSandbox.toasts.some(function(t){ return t.indexOf('已保存手动汇率') >= 0; }));
 
-fxSandbox.state.meta.fxRates = { USD: 7.2 };
-vm.runInContext('toolState = { fxCode: "EUR" };', fxSandbox);
+// 更新已有汇率时保存失败必须恢复旧值，保存成功才提交新值
 fxSandbox.__els['#fxCodeInput'] = { value: 'USD' };
 fxSandbox.__els['#fxRateInput'] = { value: '7.5' };
 fxSaveResult = false;
-fxPersistedRates = null;
 fxSandbox.toasts = [];
 fxSandbox.fxAddRateFromForm();
-assert.strictEqual(fxSandbox.state.meta.fxRates.USD, 7.2, '更新已有 USD 保存失败时必须恢复原汇率');
-assert.strictEqual(fxPersistedRates, null, '更新保存失败不能写入持久化数据');
-assert.strictEqual(vm.runInContext('toolState.fxCode', fxSandbox), 'EUR', '更新失败不能改变当前选中币种');
-assert(!fxSandbox.toasts.some(function(t){ return t.indexOf('已保存手动汇率') >= 0; }), '更新失败不能显示成功提示');
+assert.strictEqual(fxSandbox.state.meta.fxRates.USD, 7.2, '更新保存失败必须恢复旧汇率');
+assert.strictEqual(fxSandbox.state.meta.fxRates.JPY, 0.05, '更新失败不能影响其他币种');
+assert.strictEqual(vm.runInContext('toolState.fxCode', fxSandbox), 'JPY', '更新失败不能改变当前选择');
+assert(!fxSandbox.toasts.some(function(t){ return t.indexOf('已保存手动汇率') >= 0; }));
+fxSaveResult = true;
+fxSandbox.toasts = [];
+fxSandbox.fxAddRateFromForm();
+assert.strictEqual(fxSandbox.state.meta.fxRates.USD, 7.5, '更新成功应保存新汇率');
+assert.strictEqual(vm.runInContext('toolState.fxCode', fxSandbox), 'USD');
+
+fxSaveResult = false;
+fxSandbox.toasts = [];
+fxSandbox.fxDelRate('JPY');
+assert.strictEqual(fxSandbox.state.meta.fxRates.JPY, 0.05, 'failed manual delete must keep rate');
+assert.strictEqual(vm.runInContext('toolState.fxCode', fxSandbox), 'JPY');
+assert(!fxSandbox.toasts.some(function(t){ return t.indexOf('已删除手动汇率') >= 0; }));
+fxSaveResult = true;
+fxSandbox.toasts = [];
+fxSandbox.fxDelRate('JPY');
+assert.strictEqual(fxSandbox.state.meta.fxRates.JPY, undefined);
+assert(fxSandbox.toasts.some(function(t){ return t.indexOf('已删除手动汇率') >= 0; }));
+
+fxSaveResult = false;
+fxSandbox.toasts = [];
+fxSandbox.fxLoadPreset();
+assert.deepStrictEqual(JSON.parse(JSON.stringify(fxSandbox.state.meta.fxRates)), { USD: 7.2 }, 'failed preset load must not change rates');
+assert(!fxSandbox.toasts.some(function(t){ return t.indexOf('已载入示例手动汇率') >= 0; }));
+fxSaveResult = true;
+fxSandbox.toasts = [];
+fxSandbox.fxLoadPreset();
+assert.strictEqual(fxSandbox.state.meta.fxRates.JPY, 0.048);
+assert(fxSandbox.toasts.some(function(t){ return t.indexOf('已载入示例手动汇率') >= 0; }));
+
+fxSaveResult = false;
+fxSandbox.toasts = [];
+fxSandbox.fxSetMode('auto');
+assert.strictEqual(fxSandbox.state.meta.fxMode, 'manual', 'failed mode switch must roll back');
+assert(!fxSandbox.toasts.some(function(t){ return t.indexOf('已切换为自动汇率') >= 0; }));
+fxSaveResult = true;
+fxSandbox.toasts = [];
+fxSandbox.fxSetMode('auto');
+assert.strictEqual(fxSandbox.state.meta.fxMode, 'auto');
+
+fxSandbox.LizhiNative = { fxRatesAsync: function(){}, takeFxResponse: function(){} };
+fxSandbox.state.meta.fxAutoSync = false;
+fxSaveResult = false;
+fxSandbox.toasts = [];
+const autoSyncCallsBefore = vm.runInContext('fxMaybeAutoSyncCalls', fxSandbox);
+fxSandbox.fxToggleAutoSync();
+assert.strictEqual(fxSandbox.state.meta.fxAutoSync, false, 'failed enable must roll back');
+assert.strictEqual(vm.runInContext('fxMaybeAutoSyncCalls', fxSandbox), autoSyncCallsBefore, 'failed enable must not trigger sync');
+assert(fxSandbox.toasts.some(function(t){ return t.indexOf('自动同步设置未保存') >= 0; }));
+assert(!fxSandbox.toasts.some(function(t){ return t.indexOf('自动同步已开启') >= 0; }));
 
 fxSaveResult = true;
-fxPersistedRates = null;
 fxSandbox.toasts = [];
-vm.runInContext('toolState = { fxCode: "EUR" };', fxSandbox);
-fxSandbox.__els['#fxCodeInput'] = { value: 'JPY' };
-fxSandbox.__els['#fxRateInput'] = { value: '0.05' };
-fxSandbox.fxAddRateFromForm();
-assert.strictEqual(fxSandbox.state.meta.fxRates.JPY, 0.05, '正常新增应写入新汇率');
-assert.strictEqual(fxPersistedRates.JPY, 0.05, '正常新增应持久化新汇率');
-assert.strictEqual(vm.runInContext('toolState.fxCode', fxSandbox), 'JPY', '正常新增应更新选中币种');
-assert(fxSandbox.toasts.some(function(t){ return t.indexOf('已保存手动汇率') >= 0; }), '正常新增应提示成功');
+fxSandbox.fxToggleAutoSync();
+assert.strictEqual(fxSandbox.state.meta.fxAutoSync, true);
+assert.strictEqual(vm.runInContext('fxMaybeAutoSyncCalls', fxSandbox), autoSyncCallsBefore + 1, 'sync starts only after persistence succeeds');
+assert(fxSandbox.toasts.some(function(t){ return t.indexOf('自动同步已开启') >= 0; }));
 
-fxPersistedRates = null;
+fxSaveResult = false;
 fxSandbox.toasts = [];
-fxSandbox.__els['#fxCodeInput'] = { value: 'USD' };
-fxSandbox.__els['#fxRateInput'] = { value: '7.35' };
-fxSandbox.fxAddRateFromForm();
-assert.strictEqual(fxSandbox.state.meta.fxRates.USD, 7.35, '正常更新应写入新汇率');
-assert.strictEqual(fxPersistedRates.USD, 7.35, '正常更新应持久化新汇率');
-assert.strictEqual(vm.runInContext('toolState.fxCode', fxSandbox), 'USD', '正常更新应更新选中币种');
-assert(fxSandbox.toasts.some(function(t){ return t.indexOf('已保存手动汇率') >= 0; }), '正常更新应提示成功');
+fxSandbox.fxToggleAutoSync();
+assert.strictEqual(fxSandbox.state.meta.fxAutoSync, true, 'failed disable must roll back');
+assert(!fxSandbox.toasts.some(function(t){ return t.indexOf('自动同步已关闭') >= 0; }));
+
+fxSaveResult = true;
+fxSandbox.toasts = [];
+fxSandbox.fxToggleAutoSync();
+assert.strictEqual(fxSandbox.state.meta.fxAutoSync, false);
+assert(fxSandbox.toasts.some(function(t){ return t.indexOf('自动同步已关闭') >= 0; }));
 
 console.log('HTML data-loss regression checks passed');
