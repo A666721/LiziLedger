@@ -10,6 +10,7 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
@@ -68,6 +69,7 @@ public class MainActivity extends Activity {
     private static final int REQ_NOTIFY = 1004;
     private static final String ASSET_URL = "file:///android_asset/index.html";
     private static final String PREFS = "lizi_prefs";
+    private static final String KEY_UI_THEME_DARK = "ui_theme_dark";
     private static final String KEY_CLOUD_CUSTOM_HOST = "cloud_custom_host";
     private static final String KEY_WEBDAV_HOST = "webdav_host";
     private static final String KEY_WIDGET_SUMMARY = "widget_summary";
@@ -114,12 +116,16 @@ public class MainActivity extends Activity {
         ReminderReceiver.ensureChannel(this);
         handleLaunchIntent(getIntent());
         Window win = getWindow();
-        win.setStatusBarColor(0xFFF4F6FB);
-        win.setNavigationBarColor(0xFFFFFFFF);
+        int initialUiMode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        boolean initialDark = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(
+                KEY_UI_THEME_DARK, initialUiMode == Configuration.UI_MODE_NIGHT_YES);
+        int initialBg = initialDark ? 0xFF000000 : 0xFFFFFFFF;
+        win.setStatusBarColor(initialBg);
+        win.setNavigationBarColor(initialBg);
         win.setNavigationBarContrastEnforced(false);
 
         webView = new WebView(this);
-        webView.setBackgroundColor(0xFFF4F6FB);
+        webView.setBackgroundColor(initialBg);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             // Android 15（targetSdk 35）默认强制 edge-to-edge：内容绘制到状态栏/导航栏/刘海下方，
             // 用 WindowInsets 给 WebView 留出安全内边距，并在软键盘弹出时缩进底部避免输入框被遮挡。
@@ -128,7 +134,7 @@ public class MainActivity extends Activity {
             if (controller != null) {
                 int lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                         | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                controller.setSystemBarsAppearance(lightBars, lightBars);
+                controller.setSystemBarsAppearance(initialDark ? 0 : lightBars, lightBars);
             }
             webView.setOnApplyWindowInsetsListener((v, insets) -> {
                 Insets bars = insets.getInsets(
@@ -139,8 +145,8 @@ public class MainActivity extends Activity {
                 return insets;
             });
         } else {
-            win.getDecorView().setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+            win.getDecorView().setSystemUiVisibility(initialDark ? 0 :
+                    (View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR));
         }
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
@@ -785,9 +791,54 @@ public class MainActivity extends Activity {
         }
     }
 
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (webView != null) {
+            webView.post(() -> webView.evaluateJavascript(
+                    "window.__liziSystemThemeChanged && window.__liziSystemThemeChanged()", null));
+        }
+    }
+
+    private void applySystemBarAppearance(final boolean dark) {
+        runOnUiThread(() -> {
+            Window win = getWindow();
+            int barColor = dark ? 0xFF000000 : 0xFFFFFFFF;
+            win.setStatusBarColor(barColor);
+            win.setNavigationBarColor(barColor);
+            if (webView != null) webView.setBackgroundColor(barColor);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowInsetsController controller = win.getInsetsController();
+                if (controller != null) {
+                    int lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    controller.setSystemBarsAppearance(dark ? 0 : lightBars, lightBars);
+                }
+            } else {
+                int lightFlags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                int vis = win.getDecorView().getSystemUiVisibility();
+                win.getDecorView().setSystemUiVisibility(dark ? (vis & ~lightFlags) : (vis | lightFlags));
+            }
+        });
+    }
+
     private class Bridge {
         @JavascriptInterface
         public boolean isAndroidApp() { return true; }
+
+        @JavascriptInterface
+        public boolean isSystemDarkMode() {
+            int uiMode = getApplicationContext().getResources().getConfiguration().uiMode;
+            return (uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        }
+
+        @JavascriptInterface
+        public void setAppTheme(boolean dark) {
+            try {
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_UI_THEME_DARK, dark).apply();
+            } catch (Exception ignored) {}
+            applySystemBarAppearance(dark);
+        }
 
         @JavascriptInterface
         public String startLocalApi(final int port, final String token) {
