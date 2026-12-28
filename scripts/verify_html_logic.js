@@ -1230,6 +1230,7 @@ fxSandbox.fxAddRateFromForm();
 assert.strictEqual(fxSandbox.state.meta.fxRates.USD, 7.5, '更新成功应保存新汇率');
 assert.strictEqual(vm.runInContext('toolState.fxCode', fxSandbox), 'USD');
 
+vm.runInContext('toolState = { fxCode: "JPY" };', fxSandbox);
 fxSaveResult = false;
 fxSandbox.toasts = [];
 fxSandbox.fxDelRate('JPY');
