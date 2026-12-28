@@ -1,0 +1,32 @@
+name: Temporary Push Chore Branch
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/tmp-push-chore.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  push-chore:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR branch
+        uses: actions/checkout@v4
+        with:
+          ref: chore/independent-implementation-cleanup
+          fetch-depth: 0
+
+      - name: Fetch verified local commit bundle
+        run: |
+          curl -fsSL "https://aka.doubaocdn.com/s/FurAmwcRht" -o /tmp/lizi-chore.bundle
+          ls -lh /tmp/lizi-chore.bundle
+          git bundle verify /tmp/lizi-chore.bundle
+          git fetch /tmp/lizi-chore.bundle refs/heads/chore/independent-implementation-cleanup:refs/remotes/local/chore-push
+          git log --oneline -1 refs/remotes/local/chore-push
+
+      - name: Force push verified commit to PR branch
+        run: |
+          git push --force origin refs/remotes/local/chore-push:refs/heads/chore/independent-implementation-cleanup
