@@ -1243,10 +1243,11 @@ fxSandbox.fxDelRate('JPY');
 assert.strictEqual(fxSandbox.state.meta.fxRates.JPY, undefined);
 assert(fxSandbox.toasts.some(function(t){ return t.indexOf('已删除手动汇率') >= 0; }));
 
+fxSandbox.state.meta.fxRates = { USD: 7.5 };
 fxSaveResult = false;
 fxSandbox.toasts = [];
 fxSandbox.fxLoadPreset();
-assert.deepStrictEqual(JSON.parse(JSON.stringify(fxSandbox.state.meta.fxRates)), { USD: 7.2 }, 'failed preset load must not change rates');
+assert.deepStrictEqual(JSON.parse(JSON.stringify(fxSandbox.state.meta.fxRates)), { USD: 7.5 }, 'failed preset load must not change rates');
 assert(!fxSandbox.toasts.some(function(t){ return t.indexOf('已载入示例手动汇率') >= 0; }));
 fxSaveResult = true;
 fxSandbox.toasts = [];
