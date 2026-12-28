@@ -9,26 +9,34 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: fx-temp-push
+  cancel-in-progress: true
+
 jobs:
   push-fx:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout PR branch
         uses: actions/checkout@v4
         with:
           ref: chore/independent-implementation-cleanup
           fetch-depth: 0
+          persist-credentials: true
 
       - name: Fetch verified bundle
         run: |
           set -euo pipefail
-          curl -fsSL "https://aka.doubaocdn.com/s/wi4n7YGB7p" -o /tmp/lizi-fx-failover.bundle
+          curl -fsSL --connect-timeout 10 --max-time 45 --retry 2 --retry-delay 2 "https://aka.doubaocdn.com/s/wi4n7YGB7p" -o /tmp/lizi-fx-failover.bundle
+          ls -lh /tmp/lizi-fx-failover.bundle
           git bundle verify /tmp/lizi-fx-failover.bundle
           git fetch /tmp/lizi-fx-failover.bundle refs/heads/chore/independent-implementation-cleanup:refs/remotes/local/fx-push
 
       - name: Push verified tree while keeping temp workflow
         run: |
           set -euo pipefail
+          exec > >(tee /tmp/push.log) 2>&1
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git read-tree --reset -u refs/remotes/local/fx-push
@@ -36,3 +44,11 @@ jobs:
           git status --short
           git commit -m "feat: 汇率同步增加多来源自动回退"
           git push origin HEAD:refs/heads/chore/independent-implementation-cleanup
+
+      - name: Report push failure
+        if: failure()
+        run: |
+          if [ -f /tmp/push.log ]; then
+            MSG="$(tail -c 1200 /tmp/push.log | tr '\n' ' ' | sed 's/%/%25/g; s/\r/%0D/g')"
+            echo "::error title=Push failure::${MSG}"
+          fi
