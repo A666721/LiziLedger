@@ -10204,13 +10204,44 @@ function fxCalcFromForm(){
 function fxAddRateFromForm(){
   const code = String(($('#fxCodeInput') || {}).value || '').trim().toUpperCase();
   const rate = parseFloat(($('#fxRateInput') || {}).value || '');
-  if (!/^[A-Z]{2,6}$/.test(code)) { toast('币种代码需为 2-6 位字母，如 USD'); return; }
-  if (!isFinite(rate) || rate <= 0) { toast('请输入大于 0 的汇率'); return; }
+
+  if (!/^[A-Z]{2,6}$/.test(code)) {
+    toast('币种代码需为 2-6 位字母，如 USD');
+    return;
+  }
+  if (!isFinite(rate) || rate <= 0) {
+    toast('请输入大于 0 的汇率');
+    return;
+  }
+
+  const oldRates = state.meta.fxRates;
+  const hadOldRate = !!oldRates &&
+    Object.prototype.hasOwnProperty.call(oldRates, code);
+  const oldRate = hadOldRate ? oldRates[code] : undefined;
+  const newRate = Math.round(rate * 1000000) / 1000000;
+
   state.meta.fxRates = state.meta.fxRates || {};
-  state.meta.fxRates[code] = Math.round(rate * 1000000) / 1000000;
+  state.meta.fxRates[code] = newRate;
+
+  if (!save()) {
+    if (oldRates) {
+      if (hadOldRate) {
+        oldRates[code] = oldRate;
+      } else {
+        delete oldRates[code];
+      }
+      state.meta.fxRates = oldRates;
+    } else {
+      delete state.meta.fxRates;
+    }
+    return;
+  }
+
   if (fxActiveMode() === 'manual') toolState.fxCode = code;
-  save(); renderToolPage(); render();
-  toast('已保存手动汇率 1 ' + code + ' = ¥' + state.meta.fxRates[code]);
+
+  renderToolPage();
+  render();
+  toast('已保存手动汇率 1 ' + code + ' = ¥' + newRate);
 }
 function fxDelRate(code){
   if (!state.meta.fxRates || !state.meta.fxRates[code]) return;
