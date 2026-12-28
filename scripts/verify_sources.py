@@ -120,6 +120,23 @@ class RepositoryIntegrityTests(unittest.TestCase):
         for item in required:
             self.assertIn(item, source, f"Missing Android 15 / WebView compatibility handling: {item}")
 
+    def test_local_api_is_loopback_and_token_protected(self):
+        api = (ROOT / "app" / "src" / "main" / "java" / "com" / "lizi" / "ledger" / "LocalApiServer.java").read_text(encoding="utf-8")
+        required = [
+            'InetAddress.getByName("127.0.0.1")',
+            'path.equals("/api/health")',
+            'error("unauthorized")',
+            'headers.get("authorization")',
+            'headers.get("x-lizi-token")',
+            'constantTimeEquals(got, token)',
+            'window.__liziApiHandle',
+        ]
+        for item in required:
+            self.assertIn(item, api, f"Missing local API guardrail: {item}")
+        html = CANONICAL_HTML.read_text(encoding="utf-8")
+        self.assertIn("window.__liziApiHandle = apiHandleRequest", html, "JS API handler is not wired")
+        self.assertIn("startLocalApi", html, "JS does not start the local API server")
+
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed; inline JS syntax check skipped")
     def test_inline_javascript_parses(self):
         html = CANONICAL_HTML.read_text(encoding="utf-8")

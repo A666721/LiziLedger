@@ -187,4 +187,36 @@ const fun = cmp.rows.find(r => r.cat === 'fun');
 assert.strictEqual(fun.pct, null);
 assert.strictEqual(cmp.rows[0].cat, 'fun');
 
+// 本地 API：金额转换 / 查询串解析 / 工具清单 / 路由分发
+const apiSandbox = {};
+vm.createContext(apiSandbox);
+vm.runInContext([
+  extractFunction(appScript, 'apiYuanToCents'),
+  extractFunction(appScript, 'apiParseQuery'),
+  extractFunction(appScript, 'liziApiTools'),
+  extractFunction(appScript, 'apiHandleRequest')
+].join('\n'), apiSandbox);
+assert.strictEqual(apiSandbox.apiYuanToCents(25.5), 2550);
+assert.strictEqual(apiSandbox.apiYuanToCents('0.01'), 1);
+assert.strictEqual(apiSandbox.apiYuanToCents(0), null);
+assert.strictEqual(apiSandbox.apiYuanToCents(-3), null);
+assert.strictEqual(apiSandbox.apiYuanToCents('abc'), null);
+assert.strictEqual(apiSandbox.apiYuanToCents(true), null);
+assert.deepStrictEqual(JSON.parse(JSON.stringify(apiSandbox.apiParseQuery('month=2026-12&q=%E5%8D%88%E9%A4%90&limit=10'))), { month: '2026-12', q: '午餐', limit: '10' });
+const toolList = JSON.parse(JSON.stringify(apiSandbox.liziApiTools()));
+assert.ok(toolList.length >= 12, 'expected at least 12 API tools');
+assert.strictEqual(new Set(toolList.map(t => t.name)).size, toolList.length, 'tool names must be unique');
+for (const t of toolList) {
+  assert.ok(t.name && t.description && t.inputSchema && t.inputSchema.type === 'object', 'tool schema missing for ' + t.name);
+}
+const toolsRes = JSON.parse(JSON.stringify(apiSandbox.apiHandleRequest('GET', '/api/tools', '', '')));
+assert.strictEqual(toolsRes.ok, true);
+assert.strictEqual(toolsRes.data.tools.length, toolList.length);
+const nf = JSON.parse(JSON.stringify(apiSandbox.apiHandleRequest('GET', '/api/not-exist', '', '')));
+assert.strictEqual(nf.ok, false);
+assert.strictEqual(nf.status, 404);
+const badJson = JSON.parse(JSON.stringify(apiSandbox.apiHandleRequest('POST', '/api/records', '', '{bad')));
+assert.strictEqual(badJson.ok, false);
+assert.strictEqual(badJson.error, 'invalid_json');
+
 console.log('HTML utility checks passed');
