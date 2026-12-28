@@ -23,14 +23,13 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsSL "https://aka.doubaocdn.com/s/FurAmwcRht" -o /tmp/lizi-chore.bundle
-          ls -lh /tmp/lizi-chore.bundle
           git bundle verify /tmp/lizi-chore.bundle
           git fetch /tmp/lizi-chore.bundle refs/heads/chore/independent-implementation-cleanup:refs/remotes/local/chore-push
-          git log --oneline -1 refs/remotes/local/chore-push
 
       - name: Push verified tree on top of PR branch
         run: |
           set -euo pipefail
+          exec > >(tee /tmp/push.log) 2>&1
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git read-tree --reset -u refs/remotes/local/chore-push
@@ -38,3 +37,11 @@ jobs:
           git status --short
           git commit -m "fix: 完成独立实现清理并新增 Frankfurter 汇率同步"
           git push origin HEAD:refs/heads/chore/independent-implementation-cleanup
+
+      - name: Report push failure
+        if: failure()
+        run: |
+          if [ -f /tmp/push.log ]; then
+            MSG="$(tail -c 1500 /tmp/push.log | tr '\n' ' ' | sed 's/%/%25/g; s/\r/%0D/g')"
+            echo "::error title=Push failure::${MSG}"
+          fi
