@@ -133,4 +133,58 @@ aaSandbox.state.records = [
 ];
 assert.strictEqual(aaSandbox.checkInStats().streak, 2);
 
+// 自动分类规则 / 汇率换算 / 账单对比纯函数
+const extraSandbox = { state: { records: [], meta: { catRules: [] } } };
+Object.assign(extraSandbox, {
+  money: (c) => (c / 100).toFixed(2),
+  signedMoney: (c) => (c >= 0 ? '+' : '-') + (Math.abs(c) / 100).toFixed(2),
+  deepClone: v => JSON.parse(JSON.stringify(v)),
+  esc: s => String(s == null ? '' : s),
+  catById: (t, id) => ({ name: id, icon: '', color: '#333333' }),
+  catIconHTML: () => '',
+  monthKeyOf: d => d.getFullYear() + '-' + aaPad(d.getMonth() + 1),
+  ymd: d => d.getFullYear() + '-' + aaPad(d.getMonth() + 1) + '-' + aaPad(d.getDate()),
+  parseYmd: s => { const a = String(s).split('-').map(Number); return new Date(a[0], (a[1] || 1) - 1, a[2] || 1); }
+});
+vm.createContext(extraSandbox);
+vm.runInContext([
+  extractFunction(appScript, 'matchCatRules'),
+  extractFunction(appScript, 'fxConvert'),
+  extractFunction(appScript, 'compareStats')
+].join('\n'), extraSandbox);
+
+// 自定义分类规则：类型匹配 + 关键词命中，且类型不符时不命中
+const catRules = [
+  { id: 'r1', type: 'expense', kw: ['瑞幸', '星巴克'], cat: 'drink' },
+  { id: 'r2', type: 'income', kw: ['工资'], cat: 'salary' }
+];
+assert.strictEqual(extraSandbox.matchCatRules('瑞幸咖啡 28元', 'expense', catRules), 'drink');
+assert.strictEqual(extraSandbox.matchCatRules('星巴克', 'income', catRules), null);
+assert.strictEqual(extraSandbox.matchCatRules('工资到账', 'income', catRules), 'salary');
+assert.strictEqual(extraSandbox.matchCatRules('午饭', 'expense', catRules), null);
+
+// 汇率换算：双向且金额校验
+assert.strictEqual(extraSandbox.fxConvert(100, 7.2, 'toCny'), 720);
+assert.strictEqual(extraSandbox.fxConvert(720, 7.2, 'toFx'), 100);
+assert.strictEqual(extraSandbox.fxConvert(100, 0, 'toCny'), null);
+assert.strictEqual(extraSandbox.fxConvert('abc', 7.2, 'toCny'), null);
+
+// 账单对比：分类涨跌与百分比
+const cmp = plain(extraSandbox.compareStats('2026-11', '2026-12',
+  { expense: 10000, income: 50000, count: 5, byCat: [{ cat: 'food', amount: 6000 }, { cat: 'traffic', amount: 4000 }] },
+  { expense: 15000, income: 50000, count: 7, byCat: [{ cat: 'food', amount: 9000 }, { cat: 'traffic', amount: 1000 }, { cat: 'fun', amount: 5000 }] }
+));
+assert.strictEqual(cmp.expDelta, 5000);
+assert.strictEqual(cmp.expPct, 50);
+assert.strictEqual(cmp.b.count, 7);
+const food = cmp.rows.find(r => r.cat === 'food');
+assert.strictEqual(food.delta, 3000);
+assert.strictEqual(food.pct, 50);
+const traffic = cmp.rows.find(r => r.cat === 'traffic');
+assert.strictEqual(traffic.delta, -3000);
+assert.strictEqual(traffic.pct, -75);
+const fun = cmp.rows.find(r => r.cat === 'fun');
+assert.strictEqual(fun.pct, null);
+assert.strictEqual(cmp.rows[0].cat, 'fun');
+
 console.log('HTML utility checks passed');

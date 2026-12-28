@@ -854,6 +854,7 @@ public class MainActivity extends Activity {
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                         .putString(KEY_WIDGET_SUMMARY, json).apply();
                 WidgetProvider.updateAllWidgets(getApplicationContext());
+                BudgetWidgetProvider.updateAllWidgets(getApplicationContext());
             } catch (Exception ignored) {}
         }
 
