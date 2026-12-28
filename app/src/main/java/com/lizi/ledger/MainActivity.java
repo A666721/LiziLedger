@@ -75,6 +75,9 @@ public class MainActivity extends Activity {
     private static final int PBKDF2_ITER = 120000;
     private static final int MAX_CLOUD_RESPONSE = 2 * 1024 * 1024;
     private static final int MAX_WEBDAV_RESPONSE = 8 * 1024 * 1024;
+    private static final int MAX_FX_RESPONSE = 256 * 1024;
+    private static final String FX_API_HOST = "api.frankfurter.dev";
+    private static final String FX_API_URL = "https://api.frankfurter.dev/v1/latest?base=CNY";
     static final String ACTION_WIDGET_ADD = "com.lizi.ledger.ACTION_WIDGET_ADD";
     static final String ACTION_OPEN_TOOL = "com.lizi.ledger.ACTION_OPEN_TOOL";
     static final String ACTION_OPEN_APP = "com.lizi.ledger.ACTION_OPEN_APP";
@@ -92,6 +95,7 @@ public class MainActivity extends Activity {
     private String pendingOpenTool = "";
     private final Map<String, String> cloudResponses = new ConcurrentHashMap<>();
     private final Map<String, String> webdavResponses = new ConcurrentHashMap<>();
+    private final Map<String, String> fxResponses = new ConcurrentHashMap<>();
     private LocalApiServer apiServer;
 
     @Override
@@ -409,6 +413,7 @@ public class MainActivity extends Activity {
         }
         cloudResponses.clear();
         webdavResponses.clear();
+        fxResponses.clear();
         if (apiServer != null) {
             try { apiServer.stop(); } catch (Exception ignored) {}
             apiServer = null;
@@ -561,7 +566,9 @@ public class MainActivity extends Activity {
             conn.setRequestMethod(m);
             conn.setInstanceFollowRedirects(false);
             conn.setUseCaches(false);
-            conn.setRequestProperty("User-Agent", "LiziLedger/1.9.8 (Android)");
+            String uaVersion = getAppVersionName();
+            if (uaVersion == null || uaVersion.isEmpty()) uaVersion = "X.Y.Z";
+            conn.setRequestProperty("User-Agent", "LiziLedger/" + uaVersion + " (Android)");
             conn.setRequestProperty("Accept", "*/*");
             String u = user == null ? "" : user;
             String p = pass == null ? "" : pass;
@@ -611,6 +618,70 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             String msg = e.getMessage();
             return webdavError("网络请求失败：" + (msg == null || msg.isEmpty() ? "请检查网络连接" : msg));
+        } finally {
+            if (conn != null) { try { conn.disconnect(); } catch (Exception ignored) {} }
+        }
+    }
+
+    private static String fxError(String msg) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("ok", false);
+            o.put("error", msg);
+            return o.toString();
+        } catch (Exception e) {
+            return "{\"ok\":false,\"error\":\"汇率请求失败\"}";
+        }
+    }
+
+    private String fxRequestSync() {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(FX_API_URL);
+            if (!"https".equalsIgnoreCase(url.getProtocol())) return fxError("汇率接口仅支持 HTTPS");
+            if (!FX_API_HOST.equals(normalizeHost(url.getHost()))) return fxError("汇率接口域名不被允许");
+            if (url.getPort() != -1 && url.getPort() != 443) return fxError("汇率接口仅支持 HTTPS 默认端口");
+            if (url.getUserInfo() != null) return fxError("汇率接口地址格式不正确");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(12000);
+            conn.setReadTimeout(15000);
+            conn.setRequestMethod("GET");
+            conn.setInstanceFollowRedirects(false);
+            conn.setUseCaches(false);
+            String uaVersion = getAppVersionName();
+            if (uaVersion == null || uaVersion.isEmpty()) uaVersion = "X.Y.Z";
+            conn.setRequestProperty("User-Agent", "LiziLedger/" + uaVersion + " (Android)");
+            conn.setRequestProperty("Accept", "application/json");
+            int status = conn.getResponseCode();
+            InputStream is = (status >= 200 && status < 400) ? conn.getInputStream() : conn.getErrorStream();
+            String text = "";
+            if (is != null) {
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                try {
+                    byte[] buf = new byte[8192];
+                    int n, total = 0;
+                    while ((n = is.read(buf)) != -1) {
+                        total += n;
+                        if (total > MAX_FX_RESPONSE) return fxError("汇率响应内容过大");
+                        bos.write(buf, 0, n);
+                    }
+                    text = bos.toString("UTF-8");
+                } finally {
+                    try { is.close(); } catch (Exception ignored) {}
+                }
+            }
+            JSONObject ret = new JSONObject();
+            boolean ok = status >= 200 && status < 300;
+            ret.put("ok", ok);
+            ret.put("status", status);
+            ret.put("body", text);
+            if (!ok) ret.put("error", "汇率服务返回错误");
+            return ret.toString();
+        } catch (SocketTimeoutException e) {
+            return fxError("汇率同步超时，请稍后再试");
+        } catch (Exception e) {
+            String msg = e.getMessage();
+            return fxError("汇率同步失败：" + (msg == null || msg.isEmpty() ? "请检查网络连接" : msg));
         } finally {
             if (conn != null) { try { conn.disconnect(); } catch (Exception ignored) {} }
         }
@@ -1011,6 +1082,36 @@ public class MainActivity extends Activity {
         public String takeWebdavResponse(String reqId) {
             if (reqId == null) return "";
             String res = webdavResponses.remove(reqId);
+            return res == null ? "" : res;
+        }
+
+        @JavascriptInterface
+        public void fxRatesAsync(final String reqId) {
+            if (reqId == null || reqId.isEmpty()) return;
+            Thread worker = new Thread(new Runnable() {
+                @Override public void run() {
+                    String res = fxRequestSync();
+                    if (webView == null || isFinishing() || isDestroyed()) return;
+                    if (fxResponses.size() > 20) fxResponses.clear();
+                    fxResponses.put(reqId, res);
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            if (webView == null) return;
+                            String js = "window.__liziFxResponse&&window.__liziFxResponse("
+                                    + JSONObject.quote(reqId) + ")";
+                            webView.evaluateJavascript(js, null);
+                        }
+                    });
+                }
+            }, "lizi-fx-rates");
+            worker.setDaemon(true);
+            worker.start();
+        }
+
+        @JavascriptInterface
+        public String takeFxResponse(String reqId) {
+            if (reqId == null) return "";
+            String res = fxResponses.remove(reqId);
             return res == null ? "" : res;
         }
 

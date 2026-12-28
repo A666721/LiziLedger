@@ -134,6 +134,7 @@ class RepositoryIntegrityTests(unittest.TestCase):
             'new LinkedBlockingQueue<Runnable>(API_QUEUE_CAPACITY)',
             'ThreadPoolExecutor.AbortPolicy',
             'window.__liziApiHandle',
+            'interface JsBridge',
         ]
         for item in required:
             self.assertIn(item, api, f"Missing local API guardrail: {item}")
@@ -146,6 +147,58 @@ class RepositoryIntegrityTests(unittest.TestCase):
         self.assertNotIn("?token=", html, "URL token must not be documented or supported")
         self.assertIn("invalid_date", html, "API must reject invalid dates instead of defaulting")
         self.assertIn("apiIsValidMonth", html, "API must validate month arguments")
+        self.assertNotIn("借鉴", html, "HTML comments should describe implementation, not research notes")
+        token_fn = re.search(r"function apiNewToken\(\)\s*\{.*?\n\}", html, re.S)
+        self.assertIsNotNone(token_fn, "apiNewToken function is missing")
+        token_body = token_fn.group(0)
+        self.assertIn("getRandomValues", token_body)
+        self.assertIn("new Uint8Array(32)", token_body)
+        self.assertNotIn("Math.random", token_body, "API token generation must never fall back to Math.random")
+        self.assertIn("secure_random_unavailable", html, "API must fail closed when secure random is unavailable")
+
+    def test_frankfurter_fx_sync_uses_fixed_https_endpoint_and_keeps_manual_rates(self):
+        source = MAIN_JAVA.read_text(encoding="utf-8")
+        for item in [
+            'FX_API_HOST = "api.frankfurter.dev"',
+            'FX_API_URL = "https://api.frankfurter.dev/v1/latest?base=CNY"',
+            'private String fxRequestSync()',
+            'public void fxRatesAsync(final String reqId)',
+            'public String takeFxResponse(String reqId)',
+            'window.__liziFxResponse',
+            'fxResponses.clear()',
+        ]:
+            self.assertIn(item, source, f"Missing Frankfurter FX native guardrail: {item}")
+        self.assertNotIn('fxRatesAsync(final String reqId, final String rawUrl', source, "FX bridge must not accept arbitrary URLs")
+        fx_body = re.search(r"private String fxRequestSync\(\)\s*\{.*?\n    \}", source, re.S)
+        self.assertIsNotNone(fx_body, "fxRequestSync method is missing")
+        body = fx_body.group(0)
+        self.assertIn('"https".equalsIgnoreCase(url.getProtocol())', body)
+        self.assertIn('FX_API_HOST.equals(normalizeHost(url.getHost()))', body)
+        self.assertIn('url.getPort() != 443', body)
+        self.assertIn('setInstanceFollowRedirects(false)', body)
+        self.assertIn('MAX_FX_RESPONSE', body)
+        html = CANONICAL_HTML.read_text(encoding="utf-8")
+        for item in [
+            "FX_API_SOURCE",
+            "fxParseFrankfurterPayload",
+            "fxRatesAsync",
+            "takeFxResponse",
+            "fxAutoRates",
+            "fxRateDate",
+            "fxSyncAt",
+            "fxSource",
+            "fxAutoSync",
+            'data-action="fx-sync"',
+            'data-action="fx-autosync"',
+            'data-action="fx-mode"',
+            "立即同步",
+            "自动同步",
+            "同步失败不会覆盖已有汇率",
+            "fxStartAutoSyncTimer();",
+            "if (ui.tool === 'fx') fxMaybeAutoSync();",
+        ]:
+            self.assertIn(item, html, f"Missing Frankfurter FX frontend guardrail: {item}")
+        self.assertNotIn("api.frankfurter.app", html, "Use the current official api.frankfurter.dev endpoint")
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed; inline JS syntax check skipped")
     def test_inline_javascript_parses(self):

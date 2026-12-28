@@ -348,7 +348,13 @@ const richBackup = {
       deletedRecords: [{ id: 'del_1', deletedAt: 1700000000000, ledgerId: 'l_import', record: { id: 'del_1', type: 'expense', amount: 300, cat: 'other', date: '2026-12-05', split: { payer: 'me', participants: ['me', 'm_1'], mode: 'equal' } } }],
       deletedLedgers: [{ id: 'l_old', deletedAt: 1700000000000, ledger: { id: 'l_old', name: '旧账本', icon: '📦', template: 'daily', budget: 10000, records: [{ id: 'old_rec', type: 'expense', amount: 400, cat: 'other', date: '2026-11-01' }], meta: { incomeGoal: 4200, recurring: [{ id: 'rc_old', type: 'income', amount: '200', cat: 'other', freq: 'monthly', nextDate: '2027-01-01' }] } } }],
       catRules: [{ id: 'rule_1', type: 'expense', kw: ['瑞幸', '星巴克', '瑞幸'], cat: 'food' }, { id: 'rule_bad', type: 'expense', kw: [], cat: 'food' }],
-      fxRates: { usd: '7.2', 'bad key': 3 }
+      fxRates: { usd: '7.2', 'bad key': 3 },
+      fxAutoRates: { usd: '6.6', eur: '7.9' },
+      fxMode: 'auto',
+      fxAutoSync: true,
+      fxRateDate: '2026-12-28',
+      fxSyncAt: 1798400000000,
+      fxSource: 'Frankfurter（api.frankfurter.dev）'
     }
   }],
   activeLedgerId: 'l_import'
@@ -391,6 +397,22 @@ assert.strictEqual(backupSandbox.state.meta.catRules.length, 1);
 assert.deepStrictEqual(JSON.parse(JSON.stringify(backupSandbox.state.meta.catRules[0].kw)), ['瑞幸', '星巴克']);
 assert.strictEqual(backupSandbox.state.meta.fxRates.USD, 7.2);
 assert.strictEqual(Object.keys(backupSandbox.state.meta.fxRates).length, 1);
+assert.strictEqual(backupSandbox.state.meta.fxAutoRates.USD, 6.6);
+assert.strictEqual(backupSandbox.state.meta.fxAutoRates.EUR, 7.9);
+assert.strictEqual(backupSandbox.state.meta.fxMode, 'auto');
+assert.strictEqual(backupSandbox.state.meta.fxAutoSync, true);
+assert.strictEqual(backupSandbox.state.meta.fxRateDate, '2026-12-28');
+assert.strictEqual(backupSandbox.state.meta.fxSyncAt, 1798400000000);
+assert.strictEqual(backupSandbox.state.meta.fxSource, 'Frankfurter（api.frankfurter.dev）');
+const fxBackupExport = backupSandbox.buildBackupObject();
+const fxExportLedger = fxBackupExport.ledgers.find(function(l){ return l.id === 'l_import'; });
+assert(fxExportLedger, 'exported backup must contain imported ledger');
+assert.strictEqual(fxExportLedger.meta.fxRates.USD, 7.2);
+assert.strictEqual(fxExportLedger.meta.fxAutoRates.USD, 6.6);
+assert.strictEqual(fxExportLedger.meta.fxMode, 'auto');
+assert.strictEqual(fxExportLedger.meta.fxAutoSync, true);
+assert.strictEqual(fxExportLedger.meta.fxRateDate, '2026-12-28');
+assert.strictEqual(fxExportLedger.meta.fxSource, 'Frankfurter（api.frankfurter.dev）');
 assert.strictEqual(backupSandbox.state.records.length, 2);
 assert.strictEqual(backupSandbox.state.records[0].id, 'rec_1');
 const importedSplitRec = backupSandbox.state.records.find(r => r.id === 'rec_2');
@@ -913,5 +935,119 @@ assert.strictEqual(apiRuntime.state.meta.deletedRecords.length, burstDeleted);
 assert.strictEqual(new Set(apiRuntime.state.records.map(r => r.id)).size, 120 - burstDeleted);
 assert.strictEqual(JSON.parse(apiRuntime.savedJson).records.length, 120 - burstDeleted);
 assert.strictEqual(JSON.parse(apiRuntime.savedJson).meta.deletedRecords.length, burstDeleted);
+
+// 8.4 API Token 必须使用密码学安全随机数；不可用时拒绝生成并保持原 Token
+const tokenSandbox = { state: { meta: {} }, toasts: [] };
+let nativeStartCalls = 0;
+let lastStartedToken = '';
+vm.createContext(tokenSandbox);
+vm.runInContext('window = globalThis;', tokenSandbox);
+tokenSandbox.apiRuntime = { running: false, port: 0 };
+tokenSandbox.LizhiNative = {
+  localApiStatus: function(){ return '{"running":false}'; },
+  stopLocalApi: function(){},
+  startLocalApi: function(port, token){ nativeStartCalls++; lastStartedToken = token; return '{"ok":true}'; }
+};
+tokenSandbox.save = function(){};
+tokenSandbox.renderToolPage = function(){};
+tokenSandbox.render = function(){};
+tokenSandbox.toast = function(msg){ tokenSandbox.toasts.push(msg); };
+vm.runInContext([
+  extractFunction(appScript, 'apiNewToken'),
+  extractFunction(appScript, 'apiEnsureToken'),
+  extractFunction(appScript, 'apiNative'),
+  extractFunction(appScript, 'apiCfg'),
+  extractFunction(appScript, 'apiStartServer'),
+  extractFunction(appScript, 'apiRegenToken')
+].join('\n'), tokenSandbox);
+
+assert.throws(function(){ tokenSandbox.apiNewToken(); }, /安全随机数/, 'crypto unavailable must throw');
+assert.strictEqual(tokenSandbox.apiEnsureToken(), '');
+assert.strictEqual(tokenSandbox.state.meta.api.token, '');
+let tokenStart = JSON.parse(JSON.stringify(tokenSandbox.apiStartServer()));
+assert.strictEqual(tokenStart.ok, false);
+assert.strictEqual(tokenStart.error, 'secure_random_unavailable');
+assert.strictEqual(nativeStartCalls, 0);
+
+tokenSandbox.state.meta.api.token = 'existing-token-1234567890';
+tokenSandbox.state.meta.api.enabled = true;
+tokenSandbox.apiRegenToken();
+assert.strictEqual(tokenSandbox.state.meta.api.token, 'existing-token-1234567890', 'failed regen must keep old token');
+assert(tokenSandbox.toasts.some(function(t){ return t.includes('安全随机数'); }));
+
+tokenSandbox.crypto = {
+  getRandomValues: function(bytes){
+    for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 17 + 3) & 255;
+    return bytes;
+  }
+};
+const secureToken = tokenSandbox.apiNewToken();
+assert(/^[0-9a-f]{64}$/.test(secureToken), 'secure token must be 256-bit hex');
+tokenSandbox.state.meta.api.token = '';
+tokenStart = JSON.parse(JSON.stringify(tokenSandbox.apiStartServer()));
+assert.strictEqual(tokenStart.ok, true);
+assert.strictEqual(lastStartedToken, secureToken);
+assert.strictEqual(nativeStartCalls, 1);
+
+// 8.5 Frankfurter 汇率同步：固定响应转换、24 小时过期、手动/自动双数据互不覆盖
+const fxSandbox = { state: { meta: { fxRates: { USD: 7.2 }, fxAutoRates: { EUR: 7.8 }, fxMode: 'manual', fxAutoSync: false, fxRateDate: '', fxSyncAt: 0, fxSource: '' } }, toasts: [], ui: { tool: 'other' } };
+fxSandbox.window = fxSandbox;
+vm.createContext(fxSandbox);
+vm.runInContext([
+  extractConst(appScript, 'FX_API_SOURCE'),
+  extractConst(appScript, 'FX_SYNC_INTERVAL_MS'),
+  extractConst(appScript, 'FX_SYNC_CHECK_MS'),
+  extractFunction(appScript, 'sanitizeFxRatesValue'),
+  extractFunction(appScript, 'fxManualRates'),
+  extractFunction(appScript, 'fxAutoRates'),
+  extractFunction(appScript, 'fxHasAutoRates'),
+  extractFunction(appScript, 'fxActiveMode'),
+  extractFunction(appScript, 'fxRates'),
+  extractFunction(appScript, 'fxSyncExpired'),
+  extractFunction(appScript, 'fxParseFrankfurterPayload'),
+  extractFunction(appScript, 'fxApplySyncResult')
+].join('\n'), fxSandbox);
+fxSandbox.save = function(){};
+fxSandbox.render = function(){};
+fxSandbox.renderToolPage = function(){};
+fxSandbox.toast = function(msg){ fxSandbox.toasts.push(msg); };
+fxSandbox.own = function(obj, key){ return Object.prototype.hasOwnProperty.call(obj, key); };
+const fxNow = 1798400000000;
+const parsedFx = fxSandbox.fxParseFrankfurterPayload({
+  ok: true, status: 200,
+  body: JSON.stringify({ base: 'CNY', date: '2026-12-28', rates: { USD: 0.15, EUR: 0.2, CNY: 1, BAD: 'x' } })
+}, fxNow);
+assert.strictEqual(parsedFx.rates.USD, 6.666667);
+assert.strictEqual(parsedFx.rates.EUR, 5);
+assert.strictEqual(parsedFx.rates.CNY, undefined);
+assert.strictEqual(parsedFx.rates.BAD, undefined);
+assert.strictEqual(parsedFx.date, '2026-12-28');
+assert.strictEqual(parsedFx.fetchedAt, fxNow);
+assert(parsedFx.source.indexOf('Frankfurter') >= 0);
+assert.throws(function(){ fxSandbox.fxParseFrankfurterPayload('{bad json'); }, /格式错误/);
+assert.throws(function(){ fxSandbox.fxParseFrankfurterPayload({ ok: false, error: 'network down' }); }, /network down/);
+assert.throws(function(){ fxSandbox.fxParseFrankfurterPayload({ ok: true, status: 503, body: '{}' }); }, /503/);
+assert.throws(function(){ fxSandbox.fxParseFrankfurterPayload({ ok: true, status: 200, body: JSON.stringify({ base: 'USD', rates: { EUR: 1 } }) }); }, /CNY/);
+assert.throws(function(){ fxSandbox.fxParseFrankfurterPayload({ ok: true, status: 200, body: JSON.stringify({ base: 'CNY', rates: { USD: 0 } }) }); }, /为空/);
+assert.strictEqual(fxSandbox.fxActiveMode(), 'manual');
+assert.strictEqual(fxSandbox.fxRates().USD, 7.2);
+fxSandbox.state.meta.fxMode = 'auto';
+assert.strictEqual(fxSandbox.fxActiveMode(), 'auto');
+assert.strictEqual(fxSandbox.fxRates().EUR, 7.8);
+fxSandbox.state.meta.fxSyncAt = fxNow;
+assert.strictEqual(fxSandbox.fxSyncExpired(fxNow + 23 * 3600 * 1000), false);
+assert.strictEqual(fxSandbox.fxSyncExpired(fxNow + 24 * 3600 * 1000), true);
+assert.throws(function(){ fxSandbox.fxApplySyncResult({ rates: {}, fetchedAt: fxNow }, true); }, /为空/);
+assert.strictEqual(fxSandbox.state.meta.fxAutoRates.EUR, 7.8, 'failed sync must keep old auto rates');
+assert.strictEqual(fxSandbox.state.meta.fxMode, 'auto');
+fxSandbox.state.meta.fxMode = 'manual';
+fxSandbox.state.meta.fxRates = { USD: 7.2 };
+fxSandbox.fxApplySyncResult(parsedFx, true);
+assert.strictEqual(fxSandbox.state.meta.fxMode, 'auto');
+assert.strictEqual(fxSandbox.state.meta.fxAutoRates.USD, 6.666667);
+assert.strictEqual(fxSandbox.state.meta.fxRates.USD, 7.2, 'auto sync must not overwrite manual rates');
+assert.strictEqual(fxSandbox.state.meta.fxRateDate, '2026-12-28');
+assert.strictEqual(fxSandbox.state.meta.fxSyncAt, fxNow);
+assert(fxSandbox.state.meta.fxSource.indexOf('Frankfurter') >= 0);
 
 console.log('HTML data-loss regression checks passed');
