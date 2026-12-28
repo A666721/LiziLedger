@@ -1,0 +1,349 @@
+package com.lizi.ledger;
+
+import android.webkit.ValueCallback;
+import android.webkit.WebView;
+
+import org.json.JSONObject;
+
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Loopback-only HTTP API bridge.
+ *
+ * Binds strictly to 127.0.0.1, requires a per-install bearer token, and forwards requests to the
+ * WebView JS handler ({@code window.__liziApiHandle}) so external scripts / AI agents can use the
+ * same local bookkeeping data without any cloud service. No new Android permission is required.
+ */
+final class LocalApiServer {
+    interface VersionProvider {
+        String versionName();
+    }
+
+    private static final int MAX_BODY = 65536;
+    private static final int MAX_HEADER_BYTES = 16384;
+    private static final long JS_TIMEOUT_MS = 8000;
+
+    private final WebView webView;
+    private final VersionProvider versionProvider;
+    private final int port;
+    private final String token;
+    private final AtomicBoolean running = new AtomicBoolean(false);
+    private volatile ServerSocket serverSocket;
+    private volatile Thread acceptThread;
+    private volatile ExecutorService pool;
+
+    LocalApiServer(WebView webView, VersionProvider versionProvider, int port, String token) {
+        this.webView = webView;
+        this.versionProvider = versionProvider;
+        this.port = port;
+        this.token = token == null ? "" : token;
+    }
+
+    boolean isRunning() {
+        return running.get();
+    }
+
+    int getPort() {
+        return port;
+    }
+
+    synchronized boolean start() {
+        if (running.get()) return true;
+        if (webView == null || token.length() < 16) return false;
+        if (port < 1024 || port > 65535) return false;
+        try {
+            ServerSocket ss = new ServerSocket();
+            ss.setReuseAddress(true);
+            ss.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port));
+            ss.setSoTimeout(1000);
+            serverSocket = ss;
+        } catch (Exception e) {
+            serverSocket = null;
+            return false;
+        }
+        running.set(true);
+        pool = Executors.newCachedThreadPool();
+        acceptThread = new Thread(new Runnable() {
+            @Override public void run() { acceptLoop(); }
+        }, "lizi-api-accept");
+        acceptThread.setDaemon(true);
+        acceptThread.start();
+        return true;
+    }
+
+    synchronized void stop() {
+        running.set(false);
+        ServerSocket ss = serverSocket;
+        serverSocket = null;
+        if (ss != null) {
+            try { ss.close(); } catch (Exception ignored) {}
+        }
+        ExecutorService p = pool;
+        pool = null;
+        if (p != null) {
+            try { p.shutdownNow(); } catch (Exception ignored) {}
+        }
+        acceptThread = null;
+    }
+
+    private void acceptLoop() {
+        while (running.get()) {
+            try {
+                final Socket socket = serverSocket.accept();
+                ExecutorService p = pool;
+                if (p != null) {
+                    try {
+                        p.execute(new Runnable() {
+                            @Override public void run() { handle(socket); }
+                        });
+                    } catch (Exception rejected) {
+                        try { socket.close(); } catch (Exception ignored) {}
+                    }
+                } else {
+                    try { socket.close(); } catch (Exception ignored) {}
+                }
+            } catch (SocketTimeoutException ignored) {
+                // periodic wakeup to re-check running flag
+            } catch (Exception e) {
+                if (!running.get()) break;
+            }
+        }
+    }
+
+    private void handle(Socket socket) {
+        try {
+            socket.setSoTimeout(15000);
+            InputStream in = socket.getInputStream();
+            OutputStream out = socket.getOutputStream();
+
+            String requestLine = readLine(in);
+            if (requestLine == null || requestLine.isEmpty()) return;
+            String[] parts = requestLine.split(" ");
+            if (parts.length < 2) { writeJson(out, 400, error("bad_request")); return; }
+            String method = parts[0].toUpperCase(Locale.US);
+            String target = parts[1];
+
+            Map<String, String> headers = new HashMap<>();
+            String line;
+            int headerBytes = 0;
+            while ((line = readLine(in)) != null && !line.isEmpty()) {
+                headerBytes += line.length();
+                if (headerBytes > MAX_HEADER_BYTES) { writeJson(out, 431, error("headers_too_large")); return; }
+                int idx = line.indexOf(':');
+                if (idx > 0) {
+                    headers.put(line.substring(0, idx).trim().toLowerCase(Locale.US), line.substring(idx + 1).trim());
+                }
+            }
+
+            int contentLength = 0;
+            String cl = headers.get("content-length");
+            if (cl != null) {
+                try { contentLength = Integer.parseInt(cl.trim()); } catch (Exception ignored) { contentLength = -1; }
+            }
+            if (contentLength < 0 || contentLength > MAX_BODY) { writeJson(out, 413, error("body_too_large")); return; }
+
+            String body = "";
+            if (contentLength > 0) {
+                byte[] buf = new byte[contentLength];
+                int read = 0;
+                while (read < contentLength) {
+                    int n = in.read(buf, read, contentLength - read);
+                    if (n < 0) break;
+                    read += n;
+                }
+                body = new String(buf, 0, read, StandardCharsets.UTF_8);
+            }
+
+            String path = target;
+            String query = "";
+            int q = target.indexOf('?');
+            if (q >= 0) {
+                path = target.substring(0, q);
+                query = target.substring(q + 1);
+            }
+
+            if (method.equals("OPTIONS")) { writeEmpty(out, 204); return; }
+
+            // Unauthenticated liveness probe only; contains no user data.
+            if (path.equals("/api/health") && method.equals("GET")) {
+                JSONObject o = new JSONObject();
+                o.put("ok", true);
+                o.put("app", "LiziLedger");
+                o.put("api", 1);
+                o.put("version", safeVersion());
+                writeJson(out, 200, o.toString());
+                return;
+            }
+
+            if (!authorized(headers, query)) {
+                writeJson(out, 401, error("unauthorized"));
+                return;
+            }
+
+            String js = "window.__liziApiHandle&&window.__liziApiHandle("
+                    + JSONObject.quote(method) + ","
+                    + JSONObject.quote(path) + ","
+                    + JSONObject.quote(query) + ","
+                    + JSONObject.quote(body) + ")";
+            String result = evaluateJsSync(js);
+            if (result == null || result.trim().isEmpty() || "null".equals(result.trim())) {
+                writeJson(out, 503, error("bridge_unavailable"));
+                return;
+            }
+            int status = 200;
+            try {
+                JSONObject ro = new JSONObject(result);
+                if (!ro.optBoolean("ok", true)) status = ro.optInt("status", 400);
+            } catch (Exception ignored) {}
+            writeRaw(out, status, result);
+        } catch (Exception e) {
+            try { writeJson(socket.getOutputStream(), 500, error("internal_error")); } catch (Exception ignored) {}
+        } finally {
+            try { socket.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    private String evaluateJsSync(final String js) {
+        final WebView wv = webView;
+        if (wv == null) return null;
+        final String[] result = {null};
+        final CountDownLatch latch = new CountDownLatch(1);
+        try {
+            wv.post(new Runnable() {
+                @Override public void run() {
+                    try {
+                        wv.evaluateJavascript(js, new ValueCallback<String>() {
+                            @Override public void onReceiveValue(String value) {
+                                result[0] = value;
+                                latch.countDown();
+                            }
+                        });
+                    } catch (Exception e) {
+                        latch.countDown();
+                    }
+                }
+            });
+            if (!latch.await(JS_TIMEOUT_MS, TimeUnit.MILLISECONDS)) return null;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+        return result[0];
+    }
+
+    private boolean authorized(Map<String, String> headers, String query) {
+        String got = headers.get("authorization");
+        if (got != null && got.toLowerCase(Locale.US).startsWith("bearer ")) {
+            got = got.substring(7).trim();
+        }
+        if (got == null || got.isEmpty()) got = headers.get("x-lizi-token");
+        if ((got == null || got.isEmpty()) && query != null && !query.isEmpty()) {
+            for (String kv : query.split("&")) {
+                int i = kv.indexOf('=');
+                if (i > 0 && kv.substring(0, i).equals("token")) {
+                    try { got = java.net.URLDecoder.decode(kv.substring(i + 1), "UTF-8"); } catch (Exception ignored) {}
+                    break;
+                }
+            }
+        }
+        if (got == null || got.isEmpty()) return false;
+        return constantTimeEquals(got, token);
+    }
+
+    private static boolean constantTimeEquals(String a, String b) {
+        if (a == null || b == null) return false;
+        int diff = a.length() ^ b.length();
+        int n = Math.min(a.length(), b.length());
+        for (int i = 0; i < n; i++) diff |= a.charAt(i) ^ b.charAt(i);
+        return diff == 0;
+    }
+
+    private String safeVersion() {
+        try {
+            String v = versionProvider == null ? null : versionProvider.versionName();
+            return v == null ? "" : v;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static String error(String code) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("ok", false);
+            o.put("error", code);
+            return o.toString();
+        } catch (Exception e) {
+            return "{\"ok\":false,\"error\":\"" + code + "\"}";
+        }
+    }
+
+    private static String readLine(InputStream in) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        int c;
+        while ((c = in.read()) != -1) {
+            if (c == '\n') break;
+            if (c != '\r') {
+                if (sb.length() >= 8192) throw new Exception("line_too_long");
+                sb.append((char) c);
+            }
+        }
+        if (c == -1 && sb.length() == 0) return null;
+        return sb.toString();
+    }
+
+    private static void writeEmpty(OutputStream out, int status) throws Exception {
+        String head = "HTTP/1.1 " + status + " " + reason(status) + "\r\n"
+                + "Content-Length: 0\r\n"
+                + "Cache-Control: no-store\r\n"
+                + "Connection: close\r\n\r\n";
+        out.write(head.getBytes(StandardCharsets.UTF_8));
+        out.flush();
+    }
+
+    private static void writeJson(OutputStream out, int status, String json) throws Exception {
+        writeRaw(out, status, json == null ? "{}" : json);
+    }
+
+    private static void writeRaw(OutputStream out, int status, String body) throws Exception {
+        byte[] bytes = (body == null ? "" : body).getBytes(StandardCharsets.UTF_8);
+        String head = "HTTP/1.1 " + status + " " + reason(status) + "\r\n"
+                + "Content-Type: application/json; charset=utf-8\r\n"
+                + "Content-Length: " + bytes.length + "\r\n"
+                + "Cache-Control: no-store\r\n"
+                + "X-Content-Type-Options: nosniff\r\n"
+                + "Connection: close\r\n\r\n";
+        out.write(head.getBytes(StandardCharsets.UTF_8));
+        out.write(bytes);
+        out.flush();
+    }
+
+    private static String reason(int status) {
+        switch (status) {
+            case 200: return "OK";
+            case 204: return "No Content";
+            case 400: return "Bad Request";
+            case 401: return "Unauthorized";
+            case 404: return "Not Found";
+            case 413: return "Payload Too Large";
+            case 431: return "Request Header Fields Too Large";
+            case 503: return "Service Unavailable";
+            default: return "Error";
+        }
+    }
+}

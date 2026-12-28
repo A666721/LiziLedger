@@ -64,6 +64,7 @@ public class MainActivity extends Activity {
     private String pendingExportText;
     private String pendingExportOkMsg;
     private final Map<String, String> cloudResponses = new ConcurrentHashMap<>();
+    private LocalApiServer apiServer;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -295,6 +296,10 @@ public class MainActivity extends Activity {
             fileCallback = null;
         }
         cloudResponses.clear();
+        if (apiServer != null) {
+            try { apiServer.stop(); } catch (Exception ignored) {}
+            apiServer = null;
+        }
         if (cameraUri != null) {
             try { getContentResolver().delete(cameraUri, null, null); } catch (Exception ignored) {}
             cameraUri = null;
@@ -407,9 +412,67 @@ public class MainActivity extends Activity {
         }
     }
 
+    private String getAppVersionName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     private class Bridge {
         @JavascriptInterface
         public boolean isAndroidApp() { return true; }
+
+        @JavascriptInterface
+        public String startLocalApi(final int port, final String token) {
+            try {
+                synchronized (MainActivity.this) {
+                    if (apiServer != null) { apiServer.stop(); apiServer = null; }
+                    LocalApiServer server = new LocalApiServer(webView, new LocalApiServer.VersionProvider() {
+                        @Override public String versionName() { return getAppVersionName(); }
+                    }, port, token);
+                    if (!server.start()) {
+                        JSONObject o = new JSONObject();
+                        o.put("ok", false);
+                        o.put("error", "start_failed");
+                        return o.toString();
+                    }
+                    apiServer = server;
+                    JSONObject o = new JSONObject();
+                    o.put("ok", true);
+                    o.put("port", port);
+                    return o.toString();
+                }
+            } catch (Exception e) {
+                return "{\"ok\":false,\"error\":\"start_failed\"}";
+            }
+        }
+
+        @JavascriptInterface
+        public String stopLocalApi() {
+            try {
+                synchronized (MainActivity.this) {
+                    if (apiServer != null) { apiServer.stop(); apiServer = null; }
+                }
+            } catch (Exception ignored) {}
+            return "{\"ok\":true}";
+        }
+
+        @JavascriptInterface
+        public String localApiStatus() {
+            try {
+                boolean run = apiServer != null && apiServer.isRunning();
+                int p = apiServer != null ? apiServer.getPort() : 0;
+                JSONObject o = new JSONObject();
+                o.put("ok", true);
+                o.put("running", run);
+                o.put("port", p);
+                return o.toString();
+            } catch (Exception e) {
+                return "{\"ok\":false}";
+            }
+        }
 
         @JavascriptInterface
         public void exportBackup(final String fileName, final String json) {

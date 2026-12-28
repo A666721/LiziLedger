@@ -1,6 +1,6 @@
 # 栗子记账 LiziLedger
 
-本地离线优先的 Android 记账应用。当前源码版本：**v1.9.5 / versionCode 24**。
+本地离线优先的 Android 记账应用。当前源码版本：**v1.9.6 / versionCode 25**。
 
 ## 功能
 
@@ -13,6 +13,7 @@
 - 可选云端 OCR（百度 / 腾讯 / 自定义 HTTPS 接口）
 - 微信、支付宝表格与银行流水导入
 - JSON 备份恢复、CSV 导出
+- **本地 API 接入**：可在「设置 → 本地 API 接入」选择性开启仅监听 `127.0.0.1` 的 HTTP 服务（默认端口 18765，Bearer Token 鉴权），供电脑上的脚本 / AI 助手通过 `adb forward` 调用；提供 `/api/status`、`/api/summary`、`/api/records`、`/api/budget`、`/api/search`、`/api/call` 等路由与 9 个工具，并可一键复制接入文档、OpenAPI 3.0 与工具清单 JSON
 
 ## 安装
 
@@ -23,6 +24,7 @@
 ## 权限与隐私
 
 - 仅申请 `INTERNET` 权限，用于用户主动触发的可选云端 OCR；不开启云端 OCR 时数据完全保存在本机。
+- 本地 API 仅绑定 `127.0.0.1` 回环地址，所有接口（除 `/api/health`）都要校验 Bearer Token；App 退出即停止，Token 不写入备份文件。
 - 离线 OCR 使用内置 Tesseract 资源在本机运行；图片仅来自用户主动选择的相册/文件或相机。
 - WebView 仅加载应用内置页面，禁用 `file://` 跨域与明文 HTTP，并拦截外部页面跳转。
 - 系统备份关闭（`allowBackup="false"`），应用数据不参与系统云备份或设备迁移。

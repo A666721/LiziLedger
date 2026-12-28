@@ -863,6 +863,23 @@ body.dragging-mod .he-scroll{overflow:hidden;}
 .acc-right small{display:block;font-size:10px;color:var(--sub);margin-top:1px;}
 .acc-right small.plus{color:#D35A45;}
 .acc-right small.minus{color:#2F9E96;}
+
+/* ============ 本地 API 接入 ============ */
+.api-status{display:flex;align-items:center;gap:8px;font-size:13px;margin:2px 0 12px;}
+.api-status small{color:var(--sub);font-size:11.5px;margin-left:auto;}
+.api-dot{width:8px;height:8px;border-radius:50%;background:#C7CCD8;display:inline-block;flex-shrink:0;}
+.api-dot.on{background:#2FB37A;box-shadow:0 0 0 3px #E2F5EC;}
+.api-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;}
+.api-btns{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 10px;}
+.api-btn{flex:1 1 auto;min-width:96px;padding:10px 12px;border-radius:12px;background:#F5F7FB;color:var(--text);font-size:12.5px;font-weight:600;text-align:center;}
+.api-btn.primary{background:var(--primary);color:#fff;}
+.api-btn:disabled{opacity:.5;}
+.api-pre{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;line-height:1.55;background:#F6F7FA;border-radius:10px;padding:10px;margin:0 0 8px;white-space:pre-wrap;word-break:break-all;}
+.api-routes{margin-top:6px;border-top:1px solid var(--line);}
+.api-route{display:flex;align-items:center;gap:8px;padding:7px 2px;border-bottom:1px solid var(--line);font-size:12px;}
+.api-route code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;word-break:break-all;}
+.api-route small{color:var(--sub);margin-left:auto;white-space:nowrap;font-size:11px;flex-shrink:0;}
+.api-method{font-size:10px;font-weight:700;padding:1px 6px;border-radius:6px;background:var(--primary-soft);color:var(--primary);flex-shrink:0;}
 </style>
 </head>
 <body>
@@ -1372,7 +1389,7 @@ else if (typeof exports === 'object')
 (function(){
 'use strict';
 
-const APP_VERSION = '1.9.5';
+const APP_VERSION = '1.9.6';
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 
 /* ---------------- 基础工具 ---------------- */
@@ -1759,6 +1776,10 @@ if (!Array.isArray(state.meta.homeModules)) {
   });
 }
 if (typeof state.meta.incomeGoal !== 'number' || !isFinite(state.meta.incomeGoal) || state.meta.incomeGoal < 0) state.meta.incomeGoal = 0;
+if (!state.meta.api || typeof state.meta.api !== 'object' || Array.isArray(state.meta.api)) state.meta.api = {};
+if (typeof state.meta.api.enabled !== 'boolean') state.meta.api.enabled = false;
+if (!(state.meta.api.port >= 1024 && state.meta.api.port <= 65535)) state.meta.api.port = 18765;
+if (typeof state.meta.api.token !== 'string') state.meta.api.token = '';
 function loadState(){
   const base = { records: [], budget: 0, meta: {} };
   try {
@@ -2925,6 +2946,7 @@ function renderMe(){
       cardsHtml +
     '</section>' +
     cloudCardHTML() +
+    apiCardHTML() +
     '<section class="me-card list-card">' +
       dupRow +
       '<button class="list-row" data-action="import-excel"><span class="lr-ico">📊</span><span class="lr-txt">导入账单文件<small>支持微信 / 支付宝账单、.xlsx / .csv 表格，以及银行 PDF 流水；和已有账单疑似重复会先提示</small></span><span class="lr-arrow">›</span></button>' +
@@ -6409,6 +6431,461 @@ function exportTemplate(){
 }
 
 /* ================================================================
+   本地 API 接入：回环 HTTP 服务 + JS 工具处理器 + OpenAPI / 工具清单导出
+   仅监听 127.0.0.1，Token 鉴权，不新增权限、不访问外网
+   ================================================================ */
+let apiRuntime = { running: false, port: 0 };
+
+function apiNative(){
+  try {
+    if (window.LizhiNative && typeof window.LizhiNative.startLocalApi === 'function') return window.LizhiNative;
+  } catch (e) {}
+  return null;
+}
+function apiCfg(){
+  if (!state.meta.api || typeof state.meta.api !== 'object' || Array.isArray(state.meta.api)) {
+    state.meta.api = { enabled: false, port: 18765, token: '' };
+  }
+  const c = state.meta.api;
+  if (typeof c.enabled !== 'boolean') c.enabled = false;
+  if (!(c.port >= 1024 && c.port <= 65535)) c.port = 18765;
+  if (typeof c.token !== 'string') c.token = '';
+  return c;
+}
+function apiNewToken(){
+  try {
+    if (window.crypto && crypto.getRandomValues) {
+      const a = new Uint8Array(16);
+      crypto.getRandomValues(a);
+      return 'lz_' + Array.prototype.map.call(a, function(x){ return ('0' + x.toString(16)).slice(-2); }).join('');
+    }
+  } catch (e) {}
+  const hex = '0123456789abcdef';
+  let out = 'lz_';
+  for (let i = 0; i < 32; i++) out += hex[Math.floor(Math.random() * 16)];
+  return out;
+}
+function apiEnsureToken(){
+  const c = apiCfg();
+  if (!c.token || c.token.length < 16) c.token = apiNewToken();
+  return c.token;
+}
+function apiRefreshRuntime(){
+  const n = apiNative();
+  if (!n || typeof n.localApiStatus !== 'function') { apiRuntime = { running: false, port: 0 }; return apiRuntime; }
+  try {
+    const st = JSON.parse(n.localApiStatus());
+    apiRuntime = { running: !!st.running, port: st.port || 0 };
+  } catch (e) { apiRuntime = { running: false, port: 0 }; }
+  return apiRuntime;
+}
+function apiStartServer(){
+  const n = apiNative();
+  if (!n) return { ok: false, error: '当前环境不支持本地 API（需 Android App）' };
+  const c = apiCfg();
+  c.token = apiEnsureToken();
+  try {
+    const res = JSON.parse(n.startLocalApi(c.port, c.token));
+    apiRuntime.running = !!res.ok;
+    apiRuntime.port = res.ok ? c.port : 0;
+    return res;
+  } catch (e) { return { ok: false, error: 'start_failed' }; }
+}
+function apiStopNative(){
+  const n = apiNative();
+  if (n && typeof n.stopLocalApi === 'function') { try { n.stopLocalApi(); } catch (e) {} }
+  apiRuntime = { running: false, port: 0 };
+}
+function apiToggleApi(){
+  const c = apiCfg();
+  if (c.enabled) {
+    apiStopNative();
+    c.enabled = false; save(); renderKeepScroll();
+    toast('已关闭本地 API 服务');
+    return;
+  }
+  const res = apiStartServer();
+  if (!res.ok) { toast('启动失败：' + (res.error || '未知错误')); renderKeepScroll(); return; }
+  c.enabled = true; save(); renderKeepScroll();
+  toast('本地 API 已开启：http://127.0.0.1:' + c.port);
+}
+function apiSavePort(){
+  const inp = $('#apiPort');
+  const p = parseInt((inp || {}).value, 10);
+  if (!(p >= 1024 && p <= 65535)) { toast('端口需在 1024-65535 之间'); return; }
+  const c = apiCfg();
+  const was = c.enabled;
+  if (was) apiStopNative();
+  c.port = p;
+  if (was) {
+    const res = apiStartServer();
+    if (!res.ok) { c.enabled = false; toast('端口可能被占用，服务未启动'); }
+    else toast('端口已保存，服务已重启');
+  } else {
+    toast('端口已保存');
+  }
+  save(); renderKeepScroll();
+}
+function apiRegenToken(){
+  const c = apiCfg();
+  c.token = apiNewToken();
+  if (c.enabled) {
+    apiStopNative();
+    const res = apiStartServer();
+    if (!res.ok) c.enabled = false;
+  }
+  save(); renderKeepScroll();
+  toast('Token 已更新' + (c.enabled ? '，服务已重启' : ''));
+}
+function apiInit(){
+  apiCfg();
+  apiRefreshRuntime();
+  const c = apiCfg();
+  if (c.enabled && !apiRuntime.running) {
+    const res = apiStartServer();
+    if (!res.ok) { c.enabled = false; save(); }
+  }
+}
+function apiCopyText(text, okMsg){
+  let ok = false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text);
+      ok = true;
+    }
+  } catch (e) {}
+  if (!ok) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      ok = document.execCommand('copy'); ta.remove();
+    } catch (e) {}
+  }
+  toast(ok ? (okMsg || '已复制') : '当前环境不支持复制，请长按选择复制');
+}
+
+/* ---------------- 工具清单（JSON Schema，可直接喂给 AI / MCP 适配层） ---------------- */
+function liziApiTools(){
+  return [
+    { name: 'get_status', description: '获取应用版本、本月收支概况、预算与收入目标', inputSchema: { type: 'object', properties: {} } },
+    { name: 'get_summary', description: '按月统计收入、支出、结余、日均与分类占比', inputSchema: { type: 'object', properties: { month: { type: 'string', description: 'YYYY-MM，默认本月' } } } },
+    { name: 'list_records', description: '按月份/类型分页查询流水（金额单位为元）', inputSchema: { type: 'object', properties: { month: { type: 'string' }, type: { type: 'string', enum: ['expense', 'income', 'transfer'] }, limit: { type: 'integer', minimum: 1, maximum: 200, default: 50 }, offset: { type: 'integer', minimum: 0, default: 0 } } } },
+    { name: 'add_record', description: '新增一笔支出或收入；未指定分类时按备注自动分类；金额单位为元', inputSchema: { type: 'object', properties: { type: { type: 'string', enum: ['expense', 'income'], default: 'expense' }, amount: { type: 'number', exclusiveMinimum: 0 }, cat: { type: 'string', description: '分类 ID，可选' }, note: { type: 'string' }, remark: { type: 'string' }, date: { type: 'string', description: 'YYYY-MM-DD，默认今天' }, time: { type: 'string', description: 'HH:MM，默认当前时间' }, pay: { type: 'string', description: 'wechat/alipay/bankcard/cash/other，可选' }, payAcct: { type: 'string', description: '支付渠道明细或银行卡，可选' } }, required: ['amount'] } },
+    { name: 'delete_record', description: '删除指定流水的记录（不可恢复，谨慎调用）', inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] } },
+    { name: 'list_categories', description: '列出支出或收入的可用分类及 ID', inputSchema: { type: 'object', properties: { type: { type: 'string', enum: ['expense', 'income'] } } } },
+    { name: 'get_budget', description: '读取月预算与本月执行情况', inputSchema: { type: 'object', properties: {} } },
+    { name: 'set_budget', description: '设置月预算（单位元，0 表示清除）', inputSchema: { type: 'object', properties: { amount: { type: 'number', minimum: 0 } }, required: ['amount'] } },
+    { name: 'search_records', description: '按关键词/类型搜索流水（匹配备注、分类名与支付方式）', inputSchema: { type: 'object', properties: { q: { type: 'string' }, type: { type: 'string' }, limit: { type: 'integer', default: 50, maximum: 200 } }, required: ['q'] } }
+  ];
+}
+const API_MAX_CENTS = 9000000000000;
+function apiRecordOut(r){
+  const c = catById(r.type, r.cat);
+  const p = isPayId(r.pay) ? PAY_MAP[r.pay] : null;
+  const out = {
+    id: r.id, type: r.type, amount: Math.round(Number(r.amount) || 0) / 100,
+    cat: r.cat || '', catName: c ? c.name : '', note: r.note || '', remark: r.remark || '',
+    date: r.date || '', time: r.time || '', pay: r.pay || '', payName: p ? p.name : '', payAcct: r.payAcct || '',
+    source: r.source || 'manual'
+  };
+  if (r.type === 'transfer') { out.fromAcct = r.fromAcct || ''; out.toAcct = r.toAcct || ''; }
+  return out;
+}
+function apiYuanToCents(v){
+  if (v === '' || v === null || typeof v === 'boolean') return null;
+  const n = Number(v);
+  if (!isFinite(n) || n <= 0) return null;
+  const c = Math.round(n * 100);
+  if (!isFinite(c) || c <= 0 || c > API_MAX_CENTS) return null;
+  return c;
+}
+function apiParseQuery(qs){
+  const out = {};
+  String(qs || '').split('&').forEach(function(kv){
+    if (!kv) return;
+    const i = kv.indexOf('=');
+    const k = i >= 0 ? kv.slice(0, i) : kv;
+    let v = i >= 0 ? kv.slice(i + 1) : '';
+    try { v = decodeURIComponent(v.replace(/\+/g, ' ')); } catch (e) {}
+    if (!k) return;
+    try { out[decodeURIComponent(k)] = v; } catch (e) { out[k] = v; }
+  });
+  return out;
+}
+function apiRunTool(name, args){
+  args = (args && typeof args === 'object' && !Array.isArray(args)) ? args : {};
+  const yuan = function(c){ return Math.round(Number(c) || 0) / 100; };
+  const fail = function(err, status){ return { ok: false, status: status || 400, error: err }; };
+  try {
+    if (name === 'get_status') {
+      const now = new Date(), mk = monthKeyOf(now), rg = monthRange(mk);
+      const st = getStats(ymd(rg.start), ymd(rg.end));
+      return { ok: true, data: { version: APP_VERSION, currency: 'CNY', recordCount: state.records.length, month: mk, monthExpense: yuan(st.expense), monthIncome: yuan(st.income), monthBalance: yuan(st.balance), budget: yuan(state.budget), incomeGoal: yuan(state.meta.incomeGoal || 0), today: ymd(now) } };
+    }
+    if (name === 'get_summary') {
+      const mk = /^\d{4}-\d{2}$/.test(String(args.month || '')) ? String(args.month) : monthKeyOf(new Date());
+      const rg = monthRange(mk), st = getStats(ymd(rg.start), ymd(rg.end));
+      return { ok: true, data: { month: mk, expense: yuan(st.expense), income: yuan(st.income), balance: yuan(st.balance), count: st.count, expCount: st.expCount, incCount: st.incCount, avgDay: yuan(st.avgDay), activeDays: st.activeDays, topCategory: st.top ? catById('expense', st.top.cat).name : null,
+        byCategory: st.byCat.map(function(c){ const ct = catById('expense', c.cat); return { id: c.cat, name: ct.name, amount: yuan(c.amount), count: c.count }; }) } };
+    }
+    if (name === 'list_records') {
+      const month = /^\d{4}-\d{2}$/.test(String(args.month || '')) ? String(args.month) : '';
+      const type = (args.type === 'expense' || args.type === 'income' || args.type === 'transfer') ? args.type : '';
+      const limit = Math.max(1, Math.min(200, parseInt(args.limit, 10) || 50));
+      const offset = Math.max(0, parseInt(args.offset, 10) || 0);
+      const list = (state.records || []).filter(function(r){
+        if (!r) return false;
+        if (month && String(r.date || '').slice(0, 7) !== month) return false;
+        if (type && r.type !== type) return false;
+        return true;
+      }).sort(function(a, b){ return String(b.date || '').localeCompare(String(a.date || '')) || String(b.time || '').localeCompare(String(a.time || '')) || (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0); });
+      return { ok: true, data: { total: list.length, limit: limit, offset: offset, records: list.slice(offset, offset + limit).map(apiRecordOut) } };
+    }
+    if (name === 'add_record') {
+      const type = args.type === 'income' ? 'income' : 'expense';
+      if (args.type !== undefined && args.type !== 'expense' && args.type !== 'income') return fail('invalid_type');
+      const cents = apiYuanToCents(args.amount);
+      if (cents === null) return fail('invalid_amount');
+      const note = cleanImportText(args.note || '', 40, true);
+      const remark = cleanImportText(args.remark || '', 80, true);
+      const date = isValidImportDate(args.date) ? String(args.date) : ymd(new Date());
+      const time = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(args.time || '')) ? String(args.time) : hm(new Date());
+      let cat = typeof args.cat === 'string' ? args.cat : '';
+      if (cat) { if (!catExists(type, cat)) return fail('invalid_category'); }
+      else { cat = guessCategory((note + ' ' + remark).trim(), type); if (!catExists(type, cat)) cat = 'other'; }
+      let pay;
+      if (args.pay !== undefined && args.pay !== null && args.pay !== '') {
+        if (!isPayId(args.pay)) return fail('invalid_pay');
+        pay = args.pay;
+      } else {
+        pay = isPayId(state.meta.lastPay) ? state.meta.lastPay : 'wechat';
+      }
+      let payAcct = (pay === 'cash' || pay === 'other') ? '' : cleanImportText(args.payAcct || '', 24, true);
+      const rec = { id: uid(), type: type, amount: cents, cat: cat, date: date, time: time, note: note, pay: pay, payAcct: payAcct, source: 'manual', createdAt: Date.now() };
+      if (remark) rec.remark = remark;
+      rec.extId = recFingerprint(rec);
+      state.records.push(rec);
+      rememberCard(payAcct);
+      state.meta.lastPay = pay; state.meta.lastPayAcct = payAcct;
+      ui.billMonth = date.slice(0, 7);
+      save(); render();
+      return { ok: true, data: apiRecordOut(rec) };
+    }
+    if (name === 'delete_record') {
+      const id = String(args.id || '');
+      if (!id) return fail('missing_id');
+      const idx = state.records.findIndex(function(r){ return r && r.id === id; });
+      if (idx === -1) return fail('not_found', 404);
+      const removed = state.records.splice(idx, 1)[0];
+      save(); render();
+      return { ok: true, data: { id: id, deleted: true, record: apiRecordOut(removed) } };
+    }
+    if (name === 'list_categories') {
+      const tp = (args.type === 'income' || args.type === 'expense') ? args.type : '';
+      const out = {};
+      (tp ? [tp] : ['expense', 'income']).forEach(function(t){
+        out[t] = catsFor(t).map(function(c){ return { id: c.id, name: c.name, icon: c.icon, color: c.color }; });
+      });
+      return { ok: true, data: out };
+    }
+    if (name === 'get_budget') {
+      const now = new Date(), mk = monthKeyOf(now), rg = monthRange(mk), st = getStats(ymd(rg.start), ymd(rg.end));
+      const left = state.budget > 0 ? state.budget - st.expense : null;
+      return { ok: true, data: { budget: yuan(state.budget), monthExpense: yuan(st.expense), left: left === null ? null : yuan(left), percent: state.budget > 0 ? Math.round(st.expense / state.budget * 100) : null, month: mk } };
+    }
+    if (name === 'set_budget') {
+      const n = Number(args.amount);
+      if (typeof args.amount === 'boolean' || !isFinite(n) || n < 0) return fail('invalid_amount');
+      const cents = Math.round(n * 100);
+      if (!isFinite(cents) || cents > API_MAX_CENTS) return fail('invalid_amount');
+      state.budget = cents;
+      save(); render();
+      return { ok: true, data: { budget: yuan(state.budget) } };
+    }
+    if (name === 'search_records') {
+      const q = cleanImportText(args.q || '', 60, true).toLowerCase();
+      if (!q) return fail('missing_query');
+      const type = (args.type === 'expense' || args.type === 'income' || args.type === 'transfer') ? args.type : '';
+      const limit = Math.max(1, Math.min(200, parseInt(args.limit, 10) || 50));
+      const list = (state.records || []).filter(function(r){
+        if (!r) return false;
+        if (type && r.type !== type) return false;
+        const c = catById(r.type, r.cat);
+        const p = isPayId(r.pay) ? PAY_MAP[r.pay] : null;
+        const hay = [r.note, r.remark, c ? c.name : '', p ? p.name : '', r.payAcct].join(' ').toLowerCase();
+        return hay.indexOf(q) !== -1;
+      }).sort(function(a, b){ return String(b.date || '').localeCompare(String(a.date || '')) || String(b.time || '').localeCompare(String(a.time || '')) || (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0); });
+      return { ok: true, data: { total: list.length, records: list.slice(0, limit).map(apiRecordOut) } };
+    }
+    return fail('unknown_tool', 404);
+  } catch (e) {
+    return { ok: false, status: 500, error: String(e && e.message || e) };
+  }
+}
+function apiHandleRequest(method, path, query, bodyText){
+  try {
+    const M = String(method || 'GET').toUpperCase();
+    const q = apiParseQuery(query || '');
+    let body = {};
+    if (bodyText) {
+      try { body = JSON.parse(bodyText); } catch (e) { return { ok: false, status: 400, error: 'invalid_json' }; }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return { ok: false, status: 400, error: 'invalid_body' };
+    }
+    if (path === '/api/tools' && M === 'GET') return { ok: true, data: { tools: liziApiTools() } };
+    if (path === '/api/call' && M === 'POST') {
+      const name = body.tool || body.name;
+      if (!name || typeof name !== 'string') return { ok: false, status: 400, error: 'missing_tool' };
+      return apiRunTool(name, (body.args && typeof body.args === 'object') ? body.args : {});
+    }
+    if (path === '/api/status' && M === 'GET') return apiRunTool('get_status', q);
+    if (path === '/api/summary' && M === 'GET') return apiRunTool('get_summary', q);
+    if (path === '/api/records' && M === 'GET') return apiRunTool('list_records', q);
+    if (path === '/api/records' && M === 'POST') return apiRunTool('add_record', body);
+    if (path === '/api/records/delete' && M === 'POST') return apiRunTool('delete_record', body);
+    if (path === '/api/categories' && M === 'GET') return apiRunTool('list_categories', q);
+    if (path === '/api/budget' && M === 'GET') return apiRunTool('get_budget', q);
+    if (path === '/api/budget' && M === 'POST') return apiRunTool('set_budget', body);
+    if (path === '/api/search' && M === 'GET') return apiRunTool('search_records', q);
+    return { ok: false, status: 404, error: 'not_found' };
+  } catch (e) {
+    return { ok: false, status: 500, error: String(e && e.message || e) };
+  }
+}
+window.__liziApiHandle = apiHandleRequest;
+
+/* ---------------- 接入文档 / OpenAPI / 清单 ---------------- */
+function apiBaseUrl(){ return 'http://127.0.0.1:' + apiCfg().port; }
+function apiManifestObject(){
+  return {
+    name: 'lizi-ledger-local', displayName: '栗子记账 · 本地 API', version: APP_VERSION,
+    protocol: 'http-json', baseUrl: apiBaseUrl(),
+    auth: { type: 'bearer', header: 'Authorization', value: 'Bearer <token>', alternateHeader: 'X-Lizi-Token' },
+    rpc: { endpoint: 'POST /api/call', request: { tool: '<tool name>', args: {} } },
+    tools: liziApiTools()
+  };
+}
+function apiOpenApiObject(){
+  const q = { type: 'object', properties: { token: { type: 'string', description: '也可以改用 Authorization: Bearer <token>' } } };
+  const sec = [{ bearerAuth: [] }];
+  const ok = { description: '成功返回 { ok: true, data: ... }', content: { 'application/json': { schema: { type: 'object' } } } };
+  return {
+    openapi: '3.0.3',
+    info: { title: '栗子记账 · 本地 API', version: APP_VERSION, description: '仅监听 127.0.0.1，请在请求头携带 Authorization: Bearer <token>' },
+    servers: [{ url: apiBaseUrl() }],
+    components: { securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer' } } },
+    security: sec,
+    paths: {
+      '/api/health': { get: { summary: '存活探测（无需 Token）', security: [], responses: { '200': ok } } },
+      '/api/tools': { get: { summary: '工具清单（JSON Schema）', responses: { '200': ok } } },
+      '/api/call': { post: { summary: '统一工具调用', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { tool: { type: 'string' }, args: { type: 'object' } }, required: ['tool'] } } } }, responses: { '200': ok } } },
+      '/api/status': { get: { summary: '当前账本概况', responses: { '200': ok } } },
+      '/api/summary': { get: { summary: '月度统计', parameters: [{ name: 'month', in: 'query', schema: { type: 'string' } }], responses: { '200': ok } } },
+      '/api/records': { get: { summary: '查询流水', parameters: ['month', 'type', 'limit', 'offset'].map(function(n){ return { name: n, in: 'query', schema: { type: 'string' } }; }), responses: { '200': ok } }, post: { summary: '新增流水', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { type: { type: 'string', enum: ['expense', 'income'] }, amount: { type: 'number' }, cat: { type: 'string' }, note: { type: 'string' }, date: { type: 'string' }, pay: { type: 'string' }, payAcct: { type: 'string' } }, required: ['amount'] } } } }, responses: { '200': ok } } },
+      '/api/records/delete': { post: { summary: '删除流水', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] } } } }, responses: { '200': ok } } },
+      '/api/categories': { get: { summary: '分类列表', parameters: [{ name: 'type', in: 'query', schema: { type: 'string', enum: ['expense', 'income'] } }], responses: { '200': ok } } },
+      '/api/budget': { get: { summary: '读取预算', responses: { '200': ok } }, post: { summary: '设置月预算', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { amount: { type: 'number' } }, required: ['amount'] } } } }, responses: { '200': ok } } },
+      '/api/search': { get: { summary: '搜索流水', parameters: ['q', 'type', 'limit'].map(function(n){ return { name: n, in: 'query', schema: { type: 'string' } }; }), responses: { '200': ok } } }
+    }
+  };
+}
+function apiDocsText(){
+  const c = apiCfg();
+  const base = apiBaseUrl();
+  const token = c.token || '<开启后生成的 token>';
+  const lines = [
+    '# 栗子记账 · 本地 API 接入文档',
+    '',
+    '- 服务地址：' + base + '（仅监听 127.0.0.1，本机回环）',
+    '- 鉴权：请求头 `Authorization: Bearer ' + token + '`（或 `X-Lizi-Token: <token>`、查询参数 `?token=`）',
+    '- 响应格式：`{"ok":true,"data":...}` / `{"ok":false,"error":"..."}`，金额单位统一为元',
+    '- 注意：需保持栗子记账 App 进程存活；退出应用后服务自动停止；Token 只保存在本机',
+    '',
+    '## 快速开始',
+    '',
+    '```bash',
+    '# 1) 在电脑上把手机端口映射到本机（USB 调试）',
+    'adb forward tcp:' + c.port + ' tcp:' + c.port,
+    '',
+    '# 2) 探测服务',
+    'curl -s ' + base + '/api/health',
+    '',
+    '# 3) 查看本月概况',
+    'curl -s ' + base + '/api/status -H "Authorization: Bearer ' + token + '"',
+    '',
+    '# 4) 记一笔（未传 cat 时自动分类）',
+    'curl -s -X POST ' + base + '/api/records \\',
+    '  -H "Authorization: Bearer ' + token + '" -H "Content-Type: application/json" \\',
+    '  -d \'{"type":"expense","amount":25.5,"note":"午餐"}\'',
+    '',
+    '# 5) 统一工具调用',
+    'curl -s -X POST ' + base + '/api/call \\',
+    '  -H "Authorization: Bearer ' + token + '" -H "Content-Type: application/json" \\',
+    '  -d \'{"tool":"get_summary","args":{"month":"' + monthKeyOf(new Date()) + '"}}\'',
+    '```',
+    '',
+    '## 工具列表（' + liziApiTools().length + ' 个）',
+    ''
+  ];
+  liziApiTools().forEach(function(t){
+    const req = (t.inputSchema.required || []).join(', ');
+    lines.push('- `' + t.name + '`：' + t.description + (req ? '（必填：' + req + '）' : ''));
+  });
+  lines.push('', '## REST 路由');
+  [
+    ['GET', '/api/health', '存活探测（无需 Token）'], ['GET', '/api/status', '本月概况'],
+    ['GET', '/api/summary?month=YYYY-MM', '月度统计'], ['GET', '/api/records?month=&type=&limit=&offset=', '查询流水'],
+    ['POST', '/api/records', '新增流水'], ['POST', '/api/records/delete', '删除流水'],
+    ['GET', '/api/categories?type=', '分类列表'], ['GET', '/api/budget', '读取预算'], ['POST', '/api/budget', '设置月预算'],
+    ['GET', '/api/search?q=', '搜索流水'], ['GET', '/api/tools', '工具清单（JSON Schema）'], ['POST', '/api/call', '统一工具调用 {tool,args}']
+  ].forEach(function(r){ lines.push('- `' + r[0] + ' ' + r[1] + '` — ' + r[2]); });
+  return lines.join('\n');
+}
+
+/* ---------------- API 接入设置卡片 ---------------- */
+function apiCardHTML(){
+  apiRefreshRuntime();
+  const c = apiCfg();
+  const nativeOk = !!apiNative();
+  const running = nativeOk && apiRuntime.running;
+  const base = apiBaseUrl();
+  const token = c.token || '';
+  const example = 'curl -s "' + base + '/api/records?limit=5" \\\n  -H "Authorization: Bearer ' + (token || '<token>') + '"';
+  const rows = [
+    ['GET', '/api/health', '存活探测（无需 Token）'], ['GET', '/api/status', '本月概况'],
+    ['GET', '/api/summary?month=YYYY-MM', '月度统计与分类'], ['GET', '/api/records?month=&type=&limit=', '查询流水'],
+    ['POST', '/api/records', '新增一笔'], ['POST', '/api/records/delete', '删除流水'],
+    ['GET', '/api/categories?type=', '分类列表'], ['GET/POST', '/api/budget', '读取 / 设置预算'],
+    ['GET', '/api/search?q=', '搜索流水'], ['GET', '/api/tools', '工具清单（JSON Schema）'], ['POST', '/api/call', '统一调用 {tool,args}']
+  ].map(function(r){
+    return '<div class="api-route"><span class="api-method">' + esc(r[0]) + '</span><code>' + esc(r[1]) + '</code><small>' + esc(r[2]) + '</small></div>';
+  }).join('');
+  return '<section class="me-card" id="apiCard">' +
+    '<div class="card-title"><span>本地 API 接入</span><small style="font-weight:400;color:var(--sub);font-size:11.5px">仅 127.0.0.1 · Bearer Token</small></div>' +
+    '<div class="api-status"><span class="api-dot ' + (running ? 'on' : '') + '"></span><b>' + (running ? '运行中' : '未开启') + '</b>' +
+      '<small>' + (nativeOk ? base : '当前环境不支持（需 Android App）') + '</small></div>' +
+    '<div class="api-grid">' +
+      '<div class="cloud-field"><label>端口（1024-65535）</label><input id="apiPort" type="number" inputmode="numeric" min="1024" max="65535" value="' + c.port + '"></div>' +
+      '<div class="cloud-field"><label>访问 Token</label><input id="apiToken" type="text" readonly value="' + esc(token || '（开启后自动生成）') + '"></div>' +
+    '</div>' +
+    '<div class="api-btns">' +
+      '<button class="api-btn primary" data-action="api-toggle" ' + (nativeOk ? '' : 'disabled') + '>' + (c.enabled ? '关闭本地 API' : '开启本地 API') + '</button>' +
+      '<button class="api-btn" data-action="api-save">保存端口并重启</button>' +
+      '<button class="api-btn" data-action="api-regen">重新生成 Token</button>' +
+    '</div>' +
+    '<pre class="api-pre" id="apiCurlExample">' + esc(example) + '</pre>' +
+    '<div class="api-btns">' +
+      '<button class="api-btn" data-action="api-copy-curl">复制 curl 示例</button>' +
+      '<button class="api-btn" data-action="api-copy-doc">复制接入文档</button>' +
+      '<button class="api-btn" data-action="api-copy-openapi">复制 OpenAPI</button>' +
+      '<button class="api-btn" data-action="api-copy-tools">复制工具清单</button>' +
+    '</div>' +
+    '<div class="api-routes">' + rows + '</div>' +
+    '<div class="cloud-foot">服务只监听本机回环 127.0.0.1，不对局域网/外网开放；每次请求都要带 Token（未带返回 401）。App 退出后服务自动停止；USB 连接电脑时可先执行 <code>adb forward tcp:' + c.port + ' tcp:' + c.port + '</code> 让电脑上的脚本 / AI 访问。Token 不写入备份文件。</div>' +
+  '</section>';
+}
+
+/* ================================================================
    事件绑定
    ================================================================ */
 document.addEventListener('click', function(e){
@@ -6609,6 +7086,14 @@ document.addEventListener('click', function(e){
       }
       break;
     }
+    /* 本地 API 接入 */
+    case 'api-toggle': apiToggleApi(); break;
+    case 'api-save': apiSavePort(); break;
+    case 'api-regen': apiRegenToken(); break;
+    case 'api-copy-curl': apiCopyText(($('#apiCurlExample') || {}).textContent || '', 'curl 示例已复制'); break;
+    case 'api-copy-doc': apiCopyText(apiDocsText(), '接入文档已复制'); break;
+    case 'api-copy-openapi': apiCopyText(JSON.stringify(apiOpenApiObject(), null, 2), 'OpenAPI 已复制'); break;
+    case 'api-copy-tools': apiCopyText(JSON.stringify(apiManifestObject(), null, 2), '工具清单已复制'); break;
     case 'export-data': exportData(); break;
     case 'import-data': { const f = $('#importFile'); f.value = ''; f.click(); break; }
     case 'clear-data':
@@ -6616,6 +7101,7 @@ document.addEventListener('click', function(e){
         if (confirm('再次确认：将删除全部账单、预算、银行卡、支付习惯和总结弹窗记录；\n自定义分类和云端 OCR 配置会保留。确定继续吗？')) {
           const keepMeta = {};
           if (state.meta && state.meta.cloudOcr) keepMeta.cloudOcr = state.meta.cloudOcr;
+          if (state.meta && state.meta.api) keepMeta.api = state.meta.api;
           if (state.meta && state.meta.customCats) keepMeta.customCats = state.meta.customCats;
           if (state.meta && state.meta.hiddenCats) keepMeta.hiddenCats = state.meta.hiddenCats;
           if (state.meta && Array.isArray(state.meta.homeModules)) keepMeta.homeModules = state.meta.homeModules.slice();
@@ -6825,6 +7311,7 @@ $('#homeAddLayer').addEventListener('click', function(e){ if (e.target === this)
 
 /* ---------------- 启动 ---------------- */
 upgradeLegacyCatIcons();
+apiInit();
 render();
 setTimeout(checkAutoReports, 500);
 
@@ -6851,6 +7338,13 @@ window.__liziBack = function(){
 /* 测试钩子（不影响正常使用） */
 window.__lizi = {
   state: () => state,
+  liziApiTools: liziApiTools,
+  apiHandleRequest: apiHandleRequest,
+  apiRunTool: apiRunTool,
+  apiManifestObject: apiManifestObject,
+  apiOpenApiObject: apiOpenApiObject,
+  apiDocsText: apiDocsText,
+  apiCfg: apiCfg,
   parseReceipt: parseReceipt,
   extractCard: extractCard,
   parseCSVText: parseCSVText,
