@@ -34,6 +34,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git read-tree --reset -u refs/remotes/local/chore-push
+          git checkout HEAD -- .github/workflows/tmp-push-chore.yml
           git status --short
           git commit -m "fix: 完成独立实现清理并新增 Frankfurter 汇率同步"
           git push origin HEAD:refs/heads/chore/independent-implementation-cleanup
