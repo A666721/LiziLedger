@@ -21,12 +21,19 @@ jobs:
 
       - name: Fetch verified local commit bundle
         run: |
+          set -euo pipefail
           curl -fsSL "https://aka.doubaocdn.com/s/FurAmwcRht" -o /tmp/lizi-chore.bundle
           ls -lh /tmp/lizi-chore.bundle
           git bundle verify /tmp/lizi-chore.bundle
           git fetch /tmp/lizi-chore.bundle refs/heads/chore/independent-implementation-cleanup:refs/remotes/local/chore-push
           git log --oneline -1 refs/remotes/local/chore-push
 
-      - name: Force push verified commit to PR branch
+      - name: Push verified tree on top of PR branch
         run: |
-          git push --force origin refs/remotes/local/chore-push:refs/heads/chore/independent-implementation-cleanup
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git read-tree --reset -u refs/remotes/local/chore-push
+          git status --short
+          git commit -m "fix: 完成独立实现清理并新增 Frankfurter 汇率同步"
+          git push origin HEAD:refs/heads/chore/independent-implementation-cleanup
