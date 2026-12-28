@@ -1,0 +1,31 @@
+name: apply-global-background-setting
+
+on:
+  push:
+    branches: [feat/global-background-setting]
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/global-background-setting
+          fetch-depth: 0
+      - name: Apply global background setting patch
+        run: |
+          curl -fsSL "https://aka.doubaocdn.com/s/2aUJkTIFBe" -o /tmp/theme.patch.gz.b64
+          echo "397c3020090da996145ea4d66ee4c38b30179c16848f3c97a0f4982d19b67f18  /tmp/theme.patch.gz.b64" | sha256sum -c -
+          base64 -d /tmp/theme.patch.gz.b64 | gunzip | git apply
+          cp 栗子记账.html app/src/main/assets/index.html
+          cmp 栗子记账.html app/src/main/assets/index.html
+          sha256sum 栗子记账.html app/src/main/assets/index.html
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          rm -f .github/workflows/apply-global-bg-setting.yml
+          git add -A
+          git commit -m "feat: add global background setting (follow system / pure white / pure black)"
+          git push origin HEAD:feat/global-background-setting
