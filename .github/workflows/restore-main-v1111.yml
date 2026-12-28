@@ -18,15 +18,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL -o /tmp/lizi.bundle "https://aka.doubaocdn.com/s/WHj6qoUrE0"
-          test -s /tmp/lizi.bundle
-          git fetch /tmp/lizi.bundle "refs/heads/main:refs/remotes/bundle/main" "refs/tags/v1.11.1:refs/tags/v1.11.1"
-          git push --force origin refs/remotes/bundle/main:refs/heads/main
-          git push --force origin refs/tags/v1.11.1
+          echo "Downloading bundle"
+          curl -fSL --retry 3 --retry-delay 2 -o /tmp/lizi.bundle "https://aka.doubaocdn.com/s/WHj6qoUrE0" || { echo "::error::bundle download failed"; exit 1; }
+          ls -lh /tmp/lizi.bundle
+          head -c 30 /tmp/lizi.bundle | cat -v
+          echo
+          git bundle verify /tmp/lizi.bundle || { echo "::error::bundle verify failed"; exit 1; }
+          git fetch /tmp/lizi.bundle "refs/heads/main:refs/remotes/bundle/main" || { echo "::error::fetch main failed"; exit 1; }
+          git push --force origin refs/remotes/bundle/main:refs/heads/main 2>&1 | tee /tmp/push-main.log || { echo "::error::push main failed: $(tail -c 300 /tmp/push-main.log | tr '\n' ' ')"; exit 1; }
+          git fetch /tmp/lizi.bundle "refs/tags/v1.11.1:refs/tags/v1.11.1" || { echo "::error::fetch tag failed"; exit 1; }
+          git push --force origin refs/tags/v1.11.1 2>&1 | tee /tmp/push-tag.log || { echo "::error::push tag failed: $(tail -c 300 /tmp/push-tag.log | tr '\n' ' ')"; exit 1; }
       - name: Dispatch signed release workflow
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          gh workflow run release.yml --repo "${{ github.repository }}" -f tag=v1.11.1
+          gh workflow run release.yml --repo "${{ github.repository }}" -f tag=v1.11.1 || { echo "::error::release dispatch failed"; exit 1; }
