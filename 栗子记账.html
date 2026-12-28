@@ -1028,6 +1028,48 @@ select.tool-input{appearance:none;-webkit-appearance:none;background:#FAFBFD;}
 .cal-day-item .cdi-amt.income{color:var(--green);}
 .cal-empty{padding:16px 6px;text-align:center;color:var(--sub);font-size:11.5px;}
 
+
+/* ============ AA 分账 / 今日小票 ============ */
+.add-meta .ocr-pill.active{background:var(--primary);color:#fff;border-color:var(--primary);}
+.aa-badge{font-style:normal;font-size:10px;color:#7C6BFF;background:#F0EDFF;border-radius:5px;padding:1px 5px;font-weight:700;flex-shrink:0;}
+.aa-add-box{margin:8px 16px 0;padding:10px 12px;border-radius:14px;background:#F7F5FF;border:1px solid #E6E0FF;}
+.aa-box-title{font-size:13px;font-weight:700;color:#5B46D6;margin-bottom:8px;display:flex;justify-content:space-between;align-items:baseline;}
+.aa-box-title small{font-size:10.5px;color:var(--sub);font-weight:400;}
+.aa-form-row{display:flex;gap:8px;align-items:flex-end;margin-bottom:8px;}
+.aa-form-row>label,.aa-form-row>input{flex:1;min-width:0;font-size:11.5px;color:var(--sub);display:flex;flex-direction:column;gap:4px;}
+.aa-form-row .tool-input{font-size:13px;padding:7px 9px;}
+.aa-checks{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;}
+.aa-check{display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:14px;background:#fff;border:1px solid #E6E0FF;font-size:12px;font-weight:600;}
+.aa-check input{accent-color:var(--primary);margin:0;}
+.aa-exact-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-bottom:8px;}
+.aa-exact-grid label{font-size:11px;color:var(--sub);display:flex;flex-direction:column;gap:3px;}
+.aa-exact-grid .tool-input{padding:6px 8px;font-size:13px;}
+.aa-preview{font-size:12px;line-height:1.6;background:#fff;border-radius:10px;padding:8px 10px;margin-top:6px;}
+.aa-preview-line{font-weight:600;color:#3F2FA8;}
+.aa-preview-foot{font-size:11px;color:var(--sub);margin-top:4px;}
+.aa-warn{color:var(--red);font-size:11.5px;margin-bottom:4px;}
+.aa-member-row,.aa-plan-row,.aa-rec-row{display:flex;align-items:center;gap:8px;padding:8px 2px;border-top:1px solid var(--line);font-size:13px;}
+.aa-member-row .lr-txt,.aa-plan-row span{flex:1;min-width:0;display:flex;flex-direction:column;}
+.aa-member-row small,.aa-plan-row small{color:var(--sub);font-size:11px;}
+.aa-pos{color:var(--green);font-weight:700;font-size:12px;}
+.aa-neg{color:var(--red);font-weight:700;font-size:12px;}
+.aa-zero{color:var(--sub);font-size:12px;}
+.aa-plan-row b{font-variant-numeric:tabular-nums;}
+.aa-rec-row{display:block;}
+.aa-rec-row .aar-top{display:flex;justify-content:space-between;gap:8px;}
+.aa-rec-row small{display:block;color:var(--sub);margin:3px 0 6px;line-height:1.5;}
+.aa-rec-row .tool-mini{margin-left:0;}
+.aa-sep{font-size:11.5px;color:var(--sub);margin:10px 0 2px;font-weight:700;}
+.ticket-card{background:#FFFDF9;border:1px dashed #F0C79C;}
+.ticket-head{display:flex;justify-content:space-between;align-items:center;font-size:14px;font-weight:800;}
+.ticket-copy{font-size:11px;color:var(--primary);background:var(--primary-soft);padding:3px 9px;border-radius:8px;font-weight:600;}
+.ticket-date{font-size:11px;color:var(--sub);margin:4px 0 8px;}
+.ticket-item{display:flex;justify-content:space-between;gap:8px;font-size:12.5px;padding:4px 0;border-bottom:1px dashed #F0E4D5;}
+.ticket-item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.ticket-empty{font-size:12px;color:var(--sub);padding:8px 0;}
+.ticket-more{font-size:11px;color:var(--sub);padding-top:4px;}
+.ticket-foot{display:flex;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--sub);margin-top:8px;padding-top:8px;border-top:1px solid #F0E4D5;}
+.ticket-foot b{color:var(--text);}
 </style>
 </head>
 <body>
@@ -1073,6 +1115,7 @@ select.tool-input{appearance:none;-webkit-appearance:none;background:#FAFBFD;}
     <div class="add-meta">
       <label class="meta-pill"><input type="date" id="addDate" aria-label="日期"></label>
       <label class="meta-pill"><input type="time" id="addTime" aria-label="时间"></label>
+      <button class="ocr-pill" id="addAaToggle" data-action="aa-toggle" style="display:none">👥 AA 分账</button>
       <button class="ocr-pill" data-action="open-ocr">📷 识图</button>
       <button class="ocr-pill" data-action="voice-add">🎙️ 语音</button>
     </div>
@@ -1080,6 +1123,7 @@ select.tool-input{appearance:none;-webkit-appearance:none;background:#FAFBFD;}
     <div class="add-note-row add-remark-row"><input type="text" id="addRemark" maxlength="80" placeholder="备注（选填），如：报销、和朋友一起…" autocomplete="off"></div>
     <div class="add-note-row add-remark-row"><input type="text" id="addTags" maxlength="80" placeholder="标签（选填，逗号分隔），如：聚餐, 报销, 旅行" autocomplete="off"></div>
     <div class="tpl-quick" id="addTplQuick" style="display:none"></div>
+    <div class="aa-add-box" id="addAaBox" style="display:none"></div>
     <div class="pay-box" id="addPayBox"></div>
     <div class="cat-grid" id="addCatGrid"></div>
     <div class="keypad" id="keypad">
@@ -1552,7 +1596,7 @@ else if (typeof exports === 'object')
 (function(){
 'use strict';
 
-const APP_VERSION = '1.9.8';
+const APP_VERSION = '1.9.9';
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 
 /* ---------------- 基础工具 ---------------- */
@@ -1905,7 +1949,8 @@ const HOME_MODULES = [
   { id:'calendar', icon:'🗓️', name:'本月记账日历', desc:'在日历中查看每天的支出，点日期看明细' },
   { id:'top5', icon:'🏆', name:'本月支出 TOP5', desc:'列出本月金额最大的 5 笔支出' },
   { id:'monthly', icon:'📊', name:'今年每月收支统计', desc:'按月份列出今年每月的收入、支出和结余' },
-  { id:'savings', icon:'🐷', name:'储蓄目标', desc:'显示储蓄目标进度、剩余金额和预计达成时间' }
+  { id:'savings', icon:'🐷', name:'储蓄目标', desc:'显示储蓄目标进度、剩余金额和预计达成时间' },
+  { id:'ticket', icon:'🧾', name:'今日小票', desc:'把今天每一笔汇成小票，显示连续记账打卡天数并支持复制' }
 ];
 const DEFAULT_HOME_MODULES = ['overview','periods','recent','daily','category','budget'];
 const now0 = new Date();
@@ -2304,7 +2349,7 @@ function ledgerGroupsHtml(recs){
           (r.note ? '<em>' + esc(r.note) + '</em>' : '') +
           (r.source === 'ocr' ? '<i class="ocr-tag">识图</i>' : '') +
           (r.source === 'excel' ? '<i class="ocr-tag xls-tag">表格</i>' : '') +
-          (r.source === 'bank' ? '<i class="ocr-tag bank-tag">银行</i>' : '') +
+          (r.source === 'bank' ? '<i class="ocr-tag bank-tag">银行</i>' : '') + aaBadge(r) +
         '</div><div class="bill-sub"><span class="bs-time">' + esc(r.time || '') + '</span>' + payTagHtml(r) + '</div>' +
         (r.remark ? '<div class="bill-remark">📝 ' + esc(r.remark) + '</div>' : '') + (recordTags(r).length ? '<div class="bill-tags">' + recordTags(r).map(function(t){ return '<span class="tag-chip">#' + esc(t) + '</span>'; }).join('') + '</div>' : '') + '</div>' +
         '<div class="bill-amt ' + r.type + '">' + amtSign + money(r.amount) + '</div>' +
@@ -2570,6 +2615,7 @@ function renderHomeModule(id){
   if (id === 'top5') return renderTop5Module();
   if (id === 'monthly') return renderMonthlyModule();
   if (id === 'savings') return renderSavingsModule();
+  if (id === 'ticket') return renderTicketModule();
   return '';
 }
 
@@ -3125,6 +3171,7 @@ function renderMe(){
         '<div><b>¥' + money(totalExp) + '</b><span>累计支出</span></div>' +
         '<div><b>' + days.size + '</b><span>记账天数</span></div>' +
       '</div>' +
+      '<p class="hint" style="margin-top:10px">🔥 连续记账 ' + checkInStats().streak + ' 天 · 本月打卡 ' + checkInStats().monthDays + ' 天</p>' +
     '</section>' +
     '<section class="me-card">' +
       '<div class="card-title"><span>常用银行卡</span><small style="font-weight:400;color:var(--sub);font-size:11.5px">' + (cards.length ? cards.length + ' 张' : '') + '</small></div>' +
@@ -3201,10 +3248,10 @@ function openAddSheet(record){
     if (record.type === 'transfer') {
       addState = { id: record.id, type: 'transfer', amtStr: centsToStr(record.amount), cat: 'transfer', date: record.date, time: record.time || hm(d), note: record.note || '', remark: record.remark || '', tags: recordTags(record), pay: '', payAcct: '', fromAcct: record.fromAcct || '', toAcct: record.toAcct || '' };
     } else {
-      addState = { id: record.id, type: record.type === 'income' ? 'income' : 'expense', amtStr: centsToStr(record.amount), cat: record.cat || 'other', date: record.date, time: record.time || hm(d), note: record.note || '', remark: record.remark || '', tags: recordTags(record), pay: isPayId(record.pay) ? record.pay : '', payAcct: record.payAcct || '', fromAcct: '', toAcct: '' };
+      addState = { id: record.id, type: record.type === 'income' ? 'income' : 'expense', amtStr: centsToStr(record.amount), cat: record.cat || 'other', date: record.date, time: record.time || hm(d), note: record.note || '', remark: record.remark || '', tags: recordTags(record), pay: isPayId(record.pay) ? record.pay : '', payAcct: record.payAcct || '', fromAcct: '', toAcct: '', aaEnabled: !!(record.type === 'expense' && record.split), aa: record.split ? deepClone(record.split) : null };
     }
   } else {
-    addState = { id: null, type: 'expense', amtStr: '0', cat: null, date: ymd(d), time: hm(d), note: '', remark: '', tags: [], pay: lastPay, payAcct: lastAcct, fromAcct: '', toAcct: '' };
+    addState = { id: null, type: 'expense', amtStr: '0', cat: null, date: ymd(d), time: hm(d), note: '', remark: '', tags: [], pay: lastPay, payAcct: lastAcct, fromAcct: '', toAcct: '', aaEnabled: false, aa: null };
   }
   renderAddSheet();
   $('#addLayer').classList.add('show');
@@ -3531,6 +3578,7 @@ function renderAddSheet(){
     ).join('') + '<button class="cat-cell add-cat" data-action="open-add-cat"><span class="cat-emoji">＋</span><span class="cat-txt">添加分类</span></button>';
   }
   renderAddPay();
+  renderAaAddBox();
 }
 function pressKey(k){
   if (!addState) return;
@@ -3549,6 +3597,7 @@ function pressKey(k){
     }
   }
   $('#addAmt').textContent = fmtAmtStr(addState.amtStr);
+  if (addState.aaEnabled) aaRefreshAddPreview();
 }
 function saveAdd(){
   if (!addState) return;
@@ -3605,6 +3654,10 @@ function saveAdd(){
       if (remark) r.remark = remark; else delete r.remark;
       if (tags.length) r.tags = tags; else delete r.tags;
       r.pay = pay; r.payAcct = payAcct; r.fromAcct = ''; r.toAcct = ''; delete r.extId2;
+      if (addState.aaEnabled && addState.type === 'expense') {
+        const aaSplit = aaBuildSplitForAdd(); if (!aaSplit) return;
+        r.split = aaSplit;
+      } else delete r.split;
       if (!r.extId || /^h:/.test(String(r.extId))) r.extId = recFingerprint(r);
     }
   } else {
@@ -3615,6 +3668,10 @@ function saveAdd(){
     const dupM = findDuplicateRecord(rec);
     if (dupM) {
       if (!confirm('⚠️ 疑似重复账单\n\n这笔和已有记录很像，可能是同一笔：\n' + dupMatchLabel(dupM) + '\n\n确定不是重复、还要再记一笔吗？')) return;
+    }
+    if (addState.aaEnabled && addState.type === 'expense') {
+      const aaSplit = aaBuildSplitForAdd(); if (!aaSplit) return;
+      rec.split = aaSplit;
     }
     state.records.push(rec);
   }
@@ -7087,6 +7144,10 @@ function normalizeMetaObject(meta){
   if (!Array.isArray(meta.recurring)) meta.recurring = [];
   if (!Array.isArray(meta.debts)) meta.debts = [];
   if (!Array.isArray(meta.templates)) meta.templates = [];
+  if (!Array.isArray(meta.members)) meta.members = [{ id: 'me', name: '我', isMe: true }];
+  else if (!meta.members.some(function(m){ return m && m.isMe; })) meta.members.unshift({ id: 'me', name: '我', isMe: true });
+  if (!Array.isArray(meta.settlements)) meta.settlements = [];
+  if (!Array.isArray(meta.deletedLedgers)) meta.deletedLedgers = [];
   if (!meta.catBudgets || typeof meta.catBudgets !== 'object' || Array.isArray(meta.catBudgets)) meta.catBudgets = {};
   if (!meta.alerts || typeof meta.alerts !== 'object') meta.alerts = {};
   if (typeof meta.alerts.budgetEnabled !== 'boolean') meta.alerts.budgetEnabled = true;
@@ -7108,9 +7169,13 @@ function normalizeMetaObject(meta){
       return true;
     });
   }
-  if (meta.featurePackVersion !== 2) {
+  if (!(meta.featurePackVersion >= 2)) {
     if (meta.homeModules.indexOf('savings') === -1) meta.homeModules.push('savings');
     meta.featurePackVersion = 2;
+  }
+  if (!(meta.featurePackVersion >= 3)) {
+    if (meta.homeModules.indexOf('ticket') === -1) meta.homeModules.push('ticket');
+    meta.featurePackVersion = 3;
   }
   return meta;
 }
@@ -7201,6 +7266,10 @@ function deleteLedger(id){
   if (state.ledgers.length <= 1) { toast('至少保留一个账本'); return false; }
   const target = ledgerById(id);
   if (!target) return false;
+  const recycled = sanitizeLedgerForBackup(target);
+  const bin = state.meta.deletedLedgers || (state.meta.deletedLedgers = []);
+  bin.unshift({ id: id, deletedAt: Date.now(), ledger: recycled });
+  while (bin.length > 10) bin.pop();
   save();
   const wasActive = state.activeLedgerId === id;
   state.ledgers = state.ledgers.filter(function(l){ return l.id !== id; });
@@ -7211,7 +7280,7 @@ function deleteLedger(id){
   save();
   renderToolPage();
   render();
-  toast('已删除账本「' + target.name + '」');
+  toast('已移入回收站「' + target.name + '」，可在「多账本与模板」恢复');
   return true;
 }
 
@@ -7254,7 +7323,8 @@ function toolTitleFor(tool){
     templates: '记账模板',
     calendar: '预算日历',
     alerts: '提醒与分类预算',
-    backup: '备份与 WebDAV'
+    backup: '备份与 WebDAV',
+    aa: 'AA 分账与结算'
   })[tool] || '工具箱';
 }
 function renderToolPage(){
@@ -7273,6 +7343,7 @@ function renderToolPage(){
   else if (tool === 'calendar') html = renderCalendarTool();
   else if (tool === 'alerts') html = renderAlertsTool();
   else if (tool === 'backup') html = renderBackupTool();
+  else if (tool === 'aa') html = renderAaTool();
   body.innerHTML = html;
 }
 
@@ -7289,7 +7360,10 @@ function renderToolboxRows(){
     const ms = getStats(ymd(rg.start), ymd(rg.end));
     calSummary = '本月支出 ¥' + money(ms.expense) + ' · 按天查看预算与账单';
   } catch(e) {}
-  return '<button class="list-row" data-action="tool-open" data-tool="ledgers"><span class="lr-ico">📚</span><span class="lr-txt">多账本与模板<small>当前：' + esc(activeLedger().icon + ' ' + activeLedger().name) + ' · 本地账本切换</small></span><span class="lr-arrow">›</span></button>' +
+  const aaPlan = aaSettlePlan();
+  const aaPending = aaPlan.reduce(function(s, p){ return s + p.amount; }, 0);
+  const aaRow = '<button class="list-row" data-action="tool-open" data-tool="aa"><span class="lr-ico">👥</span><span class="lr-txt">AA 分账与结算<small>' + (aaPending ? '待结算 ¥' + money(aaPending) + ' · ' + aaPlan.length + ' 笔转账' : '本地成员、分账试算与一键平账') + '</small></span><span class="lr-arrow">›</span></button>';
+  return aaRow + '<button class="list-row" data-action="tool-open" data-tool="ledgers"><span class="lr-ico">📚</span><span class="lr-txt">多账本与模板<small>当前：' + esc(activeLedger().icon + ' ' + activeLedger().name) + ' · 本地账本切换</small></span><span class="lr-arrow">›</span></button>' +
     '<button class="list-row" data-action="tool-open" data-tool="recurring"><span class="lr-ico">🔁</span><span class="lr-txt">周期记账<small>生活费、房租、会员订阅按周/月/年自动入账或到期提醒</small></span><span class="lr-arrow">›</span></button>' +
     '<button class="list-row" data-action="tool-open" data-tool="debts"><span class="lr-ico">🤝</span><span class="lr-txt">应收应付<small>' + (dt.receivable || dt.payable ? '应收 ¥' + money(dt.receivable) + ' · 应付 ¥' + money(dt.payable) : '记录同学代付、AA、借出和欠款') + '</small></span><span class="lr-arrow">›</span></button>' +
     '<button class="list-row" data-action="tool-open" data-tool="savings"><span class="lr-ico">🐷</span><span class="lr-txt">储蓄目标<small>' + (goal && goal.target > 0 ? esc(goal.name || '储蓄目标') + ' · 已存 ¥' + money(gp ? gp.saved : 0) + ' / ¥' + money(goal.target) : '设置目标金额与预计达成时间') + '</small></span><span class="lr-arrow">›</span></button>' +
@@ -7326,7 +7400,15 @@ function renderLedgersTool(){
       '<input class="tool-input" id="newLedgerName" maxlength="12" placeholder="账本名称（留空使用模板名）" autocomplete="off">' +
       '<button class="tool-btn primary" data-action="ledger-create">创建并切换</button>' +
       '<p class="tool-hint">账本之间数据完全隔离；可用「导出备份」一次性备份全部账本。</p>' +
-    '</section></div>';
+    '</section>' +
+    (state.meta.deletedLedgers && state.meta.deletedLedgers.length ? '<section class="tool-card"><div class="tool-card-title"><span>账本回收站</span><small>最多保留 10 个 · 只存本机</small></div>' +
+      state.meta.deletedLedgers.map(function(item){
+        const l = item && item.ledger ? item.ledger : {};
+        return '<div class="aa-member-row"><span class="lr-ico">' + esc(l.icon || '📒') + '</span><span class="lr-txt">' + esc(l.name || '未命名账本') + '<small>' + ((l.records || []).length) + ' 笔 · ' + esc(String(item.deletedAt || '').slice(0, 10)) + '</small></span>' +
+          '<button class="tool-mini primary" data-action="ledger-restore" data-id="' + esc(item.id) + '">恢复</button>' +
+          '<button class="tool-mini danger" data-action="ledger-purge" data-id="' + esc(item.id) + '">彻底删</button></div>';
+      }).join('') + '</section>' : '') +
+    '</div>';
 }
 
 /* ---------------- 周期记账 ---------------- */
@@ -7730,7 +7812,7 @@ function searchResultsHtml(){
     const tags = recordTags(r).map(function(t){ return '<span class="tag-chip">#' + esc(t) + '</span>'; }).join('');
     return '<button class="search-row" data-action="edit-record" data-id="' + esc(r.id) + '">' +
       '<span class="sr-ico" style="background:' + hexA(c.color, .14) + ';color:' + c.color + '">' + catIconHTML(c) + '</span>' +
-      '<span class="sr-mid"><b>' + esc(r.note || c.name) + '</b><small>' + esc((r.date || '') + ' ' + (r.time || '') + ' · ' + c.name + (payDisplay(r) ? ' · ' + payDisplay(r) : '')) + '</small>' +
+      '<span class="sr-mid"><b>' + esc(r.note || c.name) + '</b>' + aaBadge(r) + '<small>' + esc((r.date || '') + ' ' + (r.time || '') + ' · ' + c.name + (payDisplay(r) ? ' · ' + payDisplay(r) : '')) + '</small>' +
       (r.remark ? '<small class="sr-remark">📝 ' + esc(r.remark) + '</small>' : '') +
       (tags ? '<span class="sr-tags">' + tags + '</span>' : '') + '</span>' +
       '<b class="sr-amt ' + r.type + '">' + sign + '¥' + money(r.amount) + '</b></button>';
@@ -8187,6 +8269,23 @@ function mergeMetaInto(meta, src){
     if (meta.recurring.some(function(x){ return x.id === r.id; })) return;
     meta.recurring.push(r);
   });
+  if (Array.isArray(src.members)) src.members.forEach(function(m){
+    if (!m || typeof m !== 'object') return;
+    const id = normImportId(m.id);
+    const name = cleanImportText(m.name, 10, true);
+    if (!id || !name || meta.members.some(function(x){ return x.id === id || x.name === name; })) return;
+    meta.members.push({ id: id, name: name, isMe: !!m.isMe });
+  });
+  if (Array.isArray(src.settlements)) src.settlements.forEach(function(t){
+    if (!t || !t.id || !(t.amount > 0)) return;
+    if (meta.settlements.some(function(x){ return x.id === t.id; })) return;
+    meta.settlements.push(t);
+  });
+  if (Array.isArray(src.deletedLedgers)) src.deletedLedgers.forEach(function(t){
+    if (!t || !t.id || !t.ledger) return;
+    if (meta.deletedLedgers.some(function(x){ return x.id === t.id; })) return;
+    meta.deletedLedgers.push(t);
+  });
   if (Array.isArray(src.debts)) src.debts.forEach(function(d){
     if (!d || typeof d !== 'object' || !d.id || !(d.amount > 0)) return;
     if (meta.debts.some(function(x){ return x.id === d.id; })) return;
@@ -8556,6 +8655,354 @@ function renderCalendarTool(){
     '</section></div>';
 }
 
+/* ================================================================
+   AA 分账与多人结算 · 今日小票 · 连续打卡 · 账本回收站
+   全部为本地离线实现，不新增任何权限或网络请求
+   ================================================================ */
+const AA_TOOL_STATE = { payer: 'me', participants: null, mode: 'equal', exact: {} };
+
+function aaMembers(){
+  const list = (state.meta && Array.isArray(state.meta.members)) ? state.meta.members : [];
+  if (!list.some(function(m){ return m && m.isMe; })) list.unshift({ id: 'me', name: '我', isMe: true });
+  return list;
+}
+function aaMemberName(id){
+  const m = aaMembers().find(function(x){ return x.id === id; });
+  return m ? m.name : (id === 'me' ? '我' : '未知成员');
+}
+function aaSplitAmounts(rec){
+  const sp = rec && rec.split;
+  const total = Math.round(Number(rec && rec.amount) || 0);
+  if (!sp || !Array.isArray(sp.participants) || !sp.participants.length || total <= 0) return [];
+  const ids = [];
+  sp.participants.forEach(function(id){ if (id && ids.indexOf(id) === -1) ids.push(id); });
+  if (!ids.length) return [];
+  if (sp.mode === 'exact' && sp.exact && typeof sp.exact === 'object') {
+    const out = ids.map(function(id){ return { id: id, amount: Math.max(0, Math.round(Number(sp.exact[id]) || 0)) }; });
+    const sum = out.reduce(function(s, x){ return s + x.amount; }, 0);
+    if (sum === total) return out;
+  }
+  const n = ids.length, base = Math.floor(total / n), rem = total - base * n;
+  return ids.map(function(id, i){ return { id: id, amount: base + (i < rem ? 1 : 0) }; });
+}
+function aaNetBalances(){
+  const net = {};
+  aaMembers().forEach(function(m){ net[m.id] = 0; });
+  (state.records || []).forEach(function(r){
+    if (r.type !== 'expense' || !r.split) return;
+    const parts = aaSplitAmounts(r);
+    if (!parts.length) return;
+    const payer = (r.split.payer && net[r.split.payer] !== undefined) ? r.split.payer : 'me';
+    net[payer] += r.amount;
+    parts.forEach(function(p){ if (net[p.id] !== undefined) net[p.id] -= p.amount; });
+  });
+  ((state.meta && state.meta.settlements) || []).forEach(function(s){
+    if (!s || !(s.amount > 0)) return;
+    if (net[s.from] !== undefined) net[s.from] += s.amount;
+    if (net[s.to] !== undefined) net[s.to] -= s.amount;
+  });
+  return net;
+}
+function aaSettlePlan(){
+  const net = aaNetBalances();
+  const debtors = [], creditors = [];
+  Object.keys(net).forEach(function(id){
+    const v = Math.round(net[id]);
+    if (v < 0) debtors.push({ id: id, amount: -v });
+    else if (v > 0) creditors.push({ id: id, amount: v });
+  });
+  const plan = [];
+  let i = 0, j = 0;
+  while (i < debtors.length && j < creditors.length) {
+    const pay = Math.min(debtors[i].amount, creditors[j].amount);
+    if (pay > 0) plan.push({ from: debtors[i].id, to: creditors[j].id, amount: pay });
+    debtors[i].amount -= pay;
+    creditors[j].amount -= pay;
+    if (debtors[i].amount === 0) i++;
+    if (creditors[j].amount === 0) j++;
+  }
+  return plan;
+}
+function checkInStats(){
+  const days = {};
+  (state.records || []).forEach(function(r){ if (r && isValidImportDate(r.date)) days[r.date] = 1; });
+  const keys = Object.keys(days).sort();
+  let streak = 0;
+  if (keys.length) {
+    let cur = ymd(new Date());
+    if (!days[cur]) cur = ymd(addDays(new Date(), -1));
+    while (days[cur]) { streak++; cur = ymd(addDays(parseYmd(cur), -1)); }
+  }
+  const mk = ymd(new Date()).slice(0, 7);
+  return { streak: streak, monthDays: keys.filter(function(d){ return d.slice(0, 7) === mk; }).length, totalDays: keys.length };
+}
+function aaBadge(r){
+  return (r && r.type === 'expense' && r.split && Array.isArray(r.split.participants) && r.split.participants.length)
+    ? '<i class="aa-badge">AA</i>' : '';
+}
+function aaSplitSummary(r){
+  const parts = aaSplitAmounts(r);
+  if (!parts.length) return '';
+  const payer = aaMemberName(r.split.payer);
+  const modeTxt = r.split.mode === 'exact' ? '按金额' : '均摊';
+  return payer + ' 垫付 · ' + modeTxt + ' · ' + parts.map(function(p){ return aaMemberName(p.id) + ' ¥' + money(p.amount); }).join(' / ');
+}
+
+/* ---------------- 记一笔时的 AA 分账面板 ---------------- */
+function renderAaAddBox(){
+  const btn = $('#addAaToggle'), box = $('#addAaBox');
+  if (!btn || !box) return;
+  if (!addState || addState.type !== 'expense') { btn.style.display = 'none'; box.style.display = 'none'; return; }
+  const members = aaMembers();
+  btn.style.display = '';
+  btn.textContent = addState.aaEnabled ? '👥 AA 已开启' : '👥 AA 分账';
+  btn.classList.toggle('active', !!addState.aaEnabled);
+  if (!addState.aaEnabled) { box.style.display = 'none'; box.innerHTML = ''; return; }
+  if (!addState.aa) {
+    addState.aa = {
+      payer: 'me',
+      participants: members.map(function(m){ return m.id; }),
+      mode: 'equal',
+      exact: {}
+    };
+  }
+  const a = addState.aa;
+  const payerOpts = members.map(function(m){ return '<option value="' + esc(m.id) + '"' + (a.payer === m.id ? ' selected' : '') + '>' + esc(m.name) + '</option>'; }).join('');
+  const checks = members.map(function(m){
+    return '<label class="aa-check"><input type="checkbox" data-aa-add-member="' + esc(m.id) + '"' + (a.participants.indexOf(m.id) !== -1 ? ' checked' : '') + '><span>' + esc(m.name) + '</span></label>';
+  }).join('');
+  const exactInputs = a.mode === 'exact' ? '<div class="aa-exact-grid">' + members.map(function(m){
+    const v = (a.exact && typeof a.exact[m.id] === 'number') ? (a.exact[m.id] / 100).toFixed(2) : '';
+    return '<label>' + esc(m.name) + '<input class="tool-input" type="number" inputmode="decimal" min="0" step="0.01" data-aa-add-exact="' + esc(m.id) + '" value="' + v + '" placeholder="0.00"></label>';
+  }).join('') + '</div>' : '';
+  box.style.display = '';
+  box.innerHTML = '<div class="aa-box-title">👥 AA 分账 <small>参与人、付款人只存本机</small></div>' +
+    '<div class="aa-form-row"><label>付款人<select class="tool-input" id="aaAddPayer">' + payerOpts + '</select></label>' +
+    '<label>分摊方式<select class="tool-input" id="aaAddMode"><option value="equal"' + (a.mode === 'equal' ? ' selected' : '') + '>均摊</option><option value="exact"' + (a.mode === 'exact' ? ' selected' : '') + '>按金额</option></select></label></div>' +
+    '<div class="aa-checks">' + checks + '</div>' + exactInputs +
+    '<div class="aa-preview" id="aaAddPreview"></div>';
+  aaRefreshAddPreview();
+}
+function aaReadAddForm(){
+  if (!addState || !addState.aa) return null;
+  const a = addState.aa;
+  const sel = $('#aaAddPayer');
+  if (sel) a.payer = sel.value || 'me';
+  const mode = $('#aaAddMode');
+  if (mode) a.mode = mode.value === 'exact' ? 'exact' : 'equal';
+  const parts = [];
+  $$('[data-aa-add-member]').forEach(function(inp){ if (inp.checked) parts.push(inp.dataset.aaAddMember); });
+  a.participants = parts;
+  a.exact = {};
+  $$('[data-aa-add-exact]').forEach(function(inp){
+    const v = parseFloat(inp.value);
+    if (isFinite(v) && v >= 0) a.exact[inp.dataset.aaAddExact] = Math.round(v * 100);
+  });
+  return a;
+}
+function aaRefreshAddPreview(){
+  const el = $('#aaAddPreview');
+  if (!el || !addState || !addState.aaEnabled) return;
+  const a = aaReadAddForm();
+  const cents = Math.round(parseFloat(addState.amtStr || '0') * 100);
+  if (!a || !a.participants.length || !(cents > 0)) {
+    el.innerHTML = '<span class="aa-warn">请至少选择 1 位参与人，并输入金额</span>';
+    return;
+  }
+  const preview = { amount: cents, split: { payer: a.payer, participants: a.participants, mode: a.mode, exact: a.exact } };
+  const parts = aaSplitAmounts(preview);
+  const sum = parts.reduce(function(s, p){ return s + p.amount; }, 0);
+  const ok = a.mode !== 'exact' || sum === cents;
+  el.innerHTML = (ok ? '' : '<div class="aa-warn">按金额合计 ¥' + money(sum) + '，与账单 ¥' + money(cents) + ' 不一致，保存时将按均摊处理</div>') +
+    '<div class="aa-preview-line">' + parts.map(function(p){ return esc(aaMemberName(p.id)) + ' ¥' + money(p.amount); }).join('　·　') + '</div>' +
+    '<div class="aa-preview-foot">付款人：' + esc(aaMemberName(a.payer)) + ' · 点「完成」保存后可在「设置 → AA 分账与结算」一键结算</div>';
+}
+function aaBuildSplitForAdd(){
+  const a = aaReadAddForm();
+  const cents = Math.round(parseFloat(addState.amtStr || '0') * 100);
+  if (!a || !a.participants.length) { toast('请至少选择 1 位 AA 参与人'); return null; }
+  const preview = { amount: cents, split: { payer: a.payer, participants: a.participants, mode: a.mode, exact: a.exact } };
+  if (a.mode === 'exact') {
+    const sum = aaSplitAmounts(preview).reduce(function(s, p){ return s + p.amount; }, 0);
+    if (sum !== cents) { toast('按金额分摊合计需等于账单金额 ¥' + money(cents)); return null; }
+  }
+  return { payer: a.payer, participants: a.participants.slice(), mode: a.mode, exact: a.mode === 'exact' ? deepClone(a.exact) : undefined };
+}
+
+/* ---------------- AA 工具页 ---------------- */
+function renderAaTool(){
+  const members = aaMembers();
+  const net = aaNetBalances();
+  const plan = aaSettlePlan();
+  const splitRecs = (state.records || []).filter(function(r){ return r && r.type === 'expense' && r.split; })
+    .sort(function(a, b){ return String(b.date || '').localeCompare(String(a.date || '')) || (b.createdAt || 0) - (a.createdAt || 0); });
+  const settlements = (state.meta && Array.isArray(state.meta.settlements)) ? state.meta.settlements : [];
+  const memberRows = members.map(function(m){
+    const bal = Math.round(net[m.id] || 0);
+    const balTxt = bal > 0 ? '<span class="aa-pos">应收 ¥' + money(bal) + '</span>' : (bal < 0 ? '<span class="aa-neg">应付 ¥' + money(-bal) + '</span>' : '<span class="aa-zero">已平</span>');
+    return '<div class="aa-member-row"><span class="lr-ico">' + (m.isMe ? '🙂' : '👤') + '</span><span class="lr-txt">' + esc(m.name) + (m.isMe ? '<small>本人</small>' : '') + '</span>' + balTxt +
+      (m.isMe ? '' : '<button class="tool-mini danger" data-action="aa-member-del" data-id="' + esc(m.id) + '">删除</button>') + '</div>';
+  }).join('');
+  const payerOpts = members.map(function(m){ return '<option value="' + esc(m.id) + '"' + (AA_TOOL_STATE.payer === m.id ? ' selected' : '') + '>' + esc(m.name) + '</option>'; }).join('');
+  const parts = (AA_TOOL_STATE.participants === null) ? members.map(function(m){ return m.id; }) : AA_TOOL_STATE.participants;
+  const calcChecks = members.map(function(m){
+    return '<label class="aa-check"><input type="checkbox" data-aa-calc-member="' + esc(m.id) + '"' + (parts.indexOf(m.id) !== -1 ? ' checked' : '') + '><span>' + esc(m.name) + '</span></label>';
+  }).join('');
+  const calcExact = AA_TOOL_STATE.mode === 'exact' ? '<div class="aa-exact-grid">' + members.map(function(m){
+    const v = AA_TOOL_STATE.exact[m.id];
+    return '<label>' + esc(m.name) + '<input class="tool-input" type="number" inputmode="decimal" min="0" step="0.01" data-aa-calc-exact="' + esc(m.id) + '" value="' + (typeof v === 'number' ? (v / 100).toFixed(2) : '') + '" placeholder="0.00"></label>';
+  }).join('') + '</div>' : '';
+  const planRows = plan.length ? plan.map(function(p){
+    return '<div class="aa-plan-row"><span>' + esc(aaMemberName(p.from)) + ' → ' + esc(aaMemberName(p.to)) + '</span><b>¥' + money(p.amount) + '</b>' +
+      '<button class="tool-mini primary" data-action="aa-settle-apply" data-from="' + esc(p.from) + '" data-to="' + esc(p.to) + '" data-amount="' + p.amount + '">登记结算</button></div>';
+  }).join('') : '<div class="tool-empty">🎉 当前没有待结算的余额</div>';
+  const settleRows = settlements.slice().reverse().slice(0, 30).map(function(s){
+    return '<div class="aa-plan-row"><span>' + esc(aaMemberName(s.from)) + ' → ' + esc(aaMemberName(s.to)) + ' <small>' + esc(s.date || '') + '</small></span><b>¥' + money(s.amount) + '</b>' +
+      '<button class="tool-mini danger" data-action="aa-settle-del" data-id="' + esc(s.id) + '">撤销</button></div>';
+  }).join('');
+  const splitRows = splitRecs.slice(0, 60).map(function(r){
+    return '<div class="aa-rec-row"><div class="aar-top"><b>' + esc(r.note || catById('expense', r.cat).name) + '</b><span>-¥' + money(r.amount) + '</span></div>' +
+      '<small>' + esc(r.date || '') + ' · ' + esc(aaSplitSummary(r)) + '</small>' +
+      '<button class="tool-mini" data-action="aa-split-clear" data-id="' + esc(r.id) + '">取消分账标记</button></div>';
+  }).join('');
+  return '<div class="tool-scroll">' +
+    '<section class="tool-card"><div class="tool-card-title"><span>账本成员</span><small>本地虚拟成员 · ' + members.length + ' 人</small></div>' +
+      memberRows +
+      '<div class="aa-form-row"><input class="tool-input" id="aaNewMember" maxlength="10" placeholder="添加成员昵称，如：小王" autocomplete="off">' +
+      '<button class="tool-btn primary" data-action="aa-member-add">添加成员</button></div>' +
+      '<p class="tool-hint">在「记一笔」中开启「👥 AA 分账」即可标记付款人和参与人；分账数据随本地备份一同保存。</p>' +
+    '</section>' +
+    '<section class="tool-card"><div class="tool-card-title"><span>分账试算</span><small>先算清每人应付</small></div>' +
+      '<div class="aa-form-row"><label>金额（元）<input class="tool-input" id="aaCalcAmt" type="number" inputmode="decimal" min="0.01" step="0.01" placeholder="如 120"></label>' +
+      '<label>付款人<select class="tool-input" id="aaCalcPayer">' + payerOpts + '</select></label></div>' +
+      '<div class="aa-form-row"><label>方式<select class="tool-input" id="aaCalcMode"><option value="equal"' + (AA_TOOL_STATE.mode === 'equal' ? ' selected' : '') + '>均摊</option><option value="exact"' + (AA_TOOL_STATE.mode === 'exact' ? ' selected' : '') + '>按金额</option></select></label></div>' +
+      '<div class="aa-checks">' + calcChecks + '</div>' + calcExact +
+      '<button class="tool-btn primary" data-action="aa-preview-calc">试算每人应付</button>' +
+      '<div class="aa-preview" id="aaCalcPreview"></div>' +
+    '</section>' +
+    '<section class="tool-card"><div class="tool-card-title"><span>一键结算</span><small>最少转账笔数 · 谁欠谁</small></div>' +
+      planRows + (settlements.length ? '<div class="aa-sep">已登记结算</div>' + settleRows : '') +
+    '</section>' +
+    '<section class="tool-card"><div class="tool-card-title"><span>已分账账单</span><small>' + splitRecs.length + ' 笔</small></div>' +
+      (splitRows || '<div class="tool-empty">还没有 AA 分账账单</div>') +
+    '</section></div>';
+}
+function aaReadCalcForm(){
+  AA_TOOL_STATE.payer = ($('#aaCalcPayer') || {}).value || 'me';
+  AA_TOOL_STATE.mode = ($('#aaCalcMode') || {}).value === 'exact' ? 'exact' : 'equal';
+  const parts = [];
+  $$('[data-aa-calc-member]').forEach(function(inp){ if (inp.checked) parts.push(inp.dataset.aaCalcMember); });
+  AA_TOOL_STATE.participants = parts;
+  AA_TOOL_STATE.exact = {};
+  $$('[data-aa-calc-exact]').forEach(function(inp){
+    const v = parseFloat(inp.value);
+    if (isFinite(v) && v >= 0) AA_TOOL_STATE.exact[inp.dataset.aaCalcExact] = Math.round(v * 100);
+  });
+}
+function aaPreviewCalc(){
+  aaReadCalcForm();
+  const el = $('#aaCalcPreview');
+  if (!el) return;
+  const y = parseFloat(($('#aaCalcAmt') || {}).value || '');
+  if (!isFinite(y) || y <= 0) { el.innerHTML = '<div class="aa-warn">请输入正确的金额</div>'; return; }
+  const cents = Math.round(y * 100);
+  const parts = AA_TOOL_STATE.participants;
+  if (!parts.length) { el.innerHTML = '<div class="aa-warn">请至少选择 1 位参与人</div>'; return; }
+  const amounts = aaSplitAmounts({ amount: cents, split: { participants: parts, mode: AA_TOOL_STATE.mode, exact: AA_TOOL_STATE.exact } });
+  const sum = amounts.reduce(function(s, p){ return s + p.amount; }, 0);
+  const ok = AA_TOOL_STATE.mode !== 'exact' || sum === cents;
+  el.innerHTML = (ok ? '' : '<div class="aa-warn">按金额合计 ¥' + money(sum) + '，与输入金额 ¥' + money(cents) + ' 不一致，试算按均摊展示</div>') +
+    '<div class="aa-preview-line">' + amounts.map(function(p){ return esc(aaMemberName(p.id)) + ' ¥' + money(p.amount); }).join('　·　') + '</div>' +
+    '<div class="aa-preview-foot">付款人：' + esc(aaMemberName(AA_TOOL_STATE.payer)) + '（先垫付全部 ' + money(cents) + ' 分）</div>';
+}
+function aaAddMember(){
+  const inp = $('#aaNewMember');
+  const name = cleanImportText((inp || {}).value || '', 10, true);
+  if (!name) { toast('请输入成员昵称'); return; }
+  const members = aaMembers();
+  if (members.some(function(m){ return m.name === name; })) { toast('已有同名成员'); return; }
+  members.push({ id: 'm_' + uid(), name: name, isMe: false });
+  state.meta.members = members;
+  AA_TOOL_STATE.participants = null;
+  save(); renderToolPage(); render();
+  toast('已添加成员「' + name + '」');
+}
+function aaDelMember(id){
+  const used = (state.records || []).some(function(r){ return r && r.split && (r.split.payer === id || (Array.isArray(r.split.participants) && r.split.participants.indexOf(id) !== -1)); }) ||
+    ((state.meta.settlements || []).some(function(s){ return s && (s.from === id || s.to === id); }));
+  if (used) { toast('该成员已有分账或结算记录，不能删除'); return; }
+  state.meta.members = aaMembers().filter(function(m){ return m.id !== id; });
+  AA_TOOL_STATE.participants = null;
+  save(); renderToolPage(); render();
+  toast('已删除成员');
+}
+function aaApplySettlement(from, to, amount){
+  const payer = Math.round(Number(amount) || 0);
+  if (!(payer > 0) || from === to) { toast('结算信息不正确'); return; }
+  if (!aaMembers().some(function(m){ return m.id === from; }) || !aaMembers().some(function(m){ return m.id === to; })) { toast('成员不存在'); return; }
+  const list = state.meta.settlements || (state.meta.settlements = []);
+  list.push({ id: uid(), from: from, to: to, amount: payer, date: ymd(new Date()), note: 'AA 结算' });
+  save(); renderToolPage(); render();
+  toast('已登记：' + aaMemberName(from) + ' 付给 ' + aaMemberName(to) + ' ¥' + money(payer));
+}
+function aaDelSettlement(id){
+  state.meta.settlements = (state.meta.settlements || []).filter(function(s){ return s.id !== id; });
+  save(); renderToolPage(); render();
+  toast('已撤销结算记录');
+}
+function aaClearSplit(id){
+  const r = (state.records || []).find(function(x){ return x.id === id; });
+  if (!r) return;
+  delete r.split; save(); renderToolPage(); render(); toast('已取消该笔的 AA 分账标记');
+}
+function ticketText(){
+  const today = ymd(new Date());
+  const list = (state.records || []).filter(function(r){ return r.date === today && r.type !== 'transfer'; })
+    .sort(function(a, b){ return String(b.createdAt || 0) - String(a.createdAt || 0); });
+  const exp = list.filter(function(r){ return r.type === 'expense'; }).reduce(function(s, r){ return s + r.amount; }, 0);
+  const inc = list.filter(function(r){ return r.type === 'income'; }).reduce(function(s, r){ return s + r.amount; }, 0);
+  const ci = checkInStats();
+  const lines = ['🧾 栗子记账 · 今日小票', today + '　连续记账 ' + ci.streak + ' 天'];
+  list.forEach(function(r){ lines.push((r.type === 'income' ? '+' : '-') + '¥' + money(r.amount) + '  ' + (r.note || catById(r.type, r.cat).name)); });
+  lines.push('————————————');
+  lines.push('支出 ¥' + money(exp) + ' · 收入 ¥' + money(inc) + ' · 共 ' + list.length + ' 笔');
+  return lines.join('\n');
+}
+function copyTicketText(){
+  const text = ticketText();
+  let ok = false;
+  try { navigator.clipboard.writeText(text); ok = true; } catch (e) {}
+  if (!ok) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      ok = document.execCommand('copy'); ta.remove();
+    } catch (e) {}
+  }
+  toast(ok ? '今日小票已复制' : '当前环境不支持复制，请长按选择复制');
+}
+function renderTicketModule(){
+  const today = ymd(new Date());
+  const list = (state.records || []).filter(function(r){ return r.date === today && r.type !== 'transfer'; })
+    .sort(function(a, b){ return String(b.createdAt || 0) - String(a.createdAt || 0); });
+  const exp = list.filter(function(r){ return r.type === 'expense'; }).reduce(function(s, r){ return s + r.amount; }, 0);
+  const inc = list.filter(function(r){ return r.type === 'income'; }).reduce(function(s, r){ return s + r.amount; }, 0);
+  const ci = checkInStats();
+  const items = list.slice(0, 8).map(function(r){
+    const c = catById(r.type, r.cat);
+    return '<div class="ticket-item"><span>' + (r.type === 'income' ? '＋' : '－') + ' ' + esc(r.note || c.name) + '</span><b>' + (r.type === 'income' ? '+' : '-') + '¥' + money(r.amount) + '</b></div>';
+  }).join('');
+  const badge = ci.streak >= 7 ? '🔥 连续打卡 ' + ci.streak + ' 天' : (ci.streak > 0 ? '✨ 连续记账 ' + ci.streak + ' 天' : '今天记一笔，开启连续打卡');
+  return '<section class="h-card ticket-card">' +
+    '<div class="ticket-head"><span>🧾 今日小票</span><button class="ticket-copy" data-action="ticket-copy">复制</button></div>' +
+    '<div class="ticket-date">' + esc(today) + ' · ' + esc(badge) + ' · 本月打卡 ' + ci.monthDays + ' 天</div>' +
+    (items || '<div class="ticket-empty">今天还没有记账，点「＋」记一笔吧</div>') +
+    (list.length > 8 ? '<div class="ticket-more">还有 ' + (list.length - 8) + ' 笔…</div>' : '') +
+    '<div class="ticket-foot"><span>支出 <b>¥' + money(exp) + '</b></span><span>收入 <b>¥' + money(inc) + '</b></span><span>' + list.length + ' 笔</span></div>' +
+  '</section>';
+}
+
 /* ---------------- 新事件处理 ---------------- */
 document.addEventListener('click', function(e){
   const el = e.target && e.target.closest ? e.target.closest('[data-action]') : null;
@@ -8693,6 +9140,43 @@ document.addEventListener('click', function(e){
     case 'webdav-upload': webdavUpload(); break;
     case 'webdav-restore': webdavRestore(); break;
     case 'webdav-test': webdavTest(); break;
+    case 'aa-toggle': {
+      if (!addState || addState.type !== 'expense') break;
+      addState.aaEnabled = !addState.aaEnabled;
+      if (!addState.aaEnabled) addState.aa = null;
+      renderAaAddBox();
+      break;
+    }
+    case 'aa-member-add': aaAddMember(); break;
+    case 'aa-member-del': aaDelMember(el.dataset.id || ''); break;
+    case 'aa-preview-calc': aaPreviewCalc(); break;
+    case 'aa-settle-apply': aaApplySettlement(el.dataset.from || '', el.dataset.to || '', el.dataset.amount); break;
+    case 'aa-settle-del': aaDelSettlement(el.dataset.id || ''); break;
+    case 'aa-split-clear': aaClearSplit(el.dataset.id || ''); break;
+    case 'ticket-copy': copyTicketText(); break;
+    case 'ledger-restore': {
+      const binId = el.dataset.id || '';
+      const bin = state.meta.deletedLedgers || [];
+      const item = bin.find(function(x){ return x && x.id === binId; });
+      if (item && item.ledger) {
+        const l = newLedgerObject(item.ledger.id, item.ledger.name, item.ledger.icon, item.ledger.template, item.ledger.records || [], item.ledger.budget || 0, item.ledger.meta || {});
+        if (!ledgerById(l.id)) state.ledgers.push(l);
+        state.meta.deletedLedgers = bin.filter(function(x){ return x.id !== binId; });
+        state.activeLedgerId = l.id;
+        syncStateFromActiveLedger();
+        save(); renderToolPage(); render();
+        toast('已恢复账本「' + l.name + '」');
+      }
+      break;
+    }
+    case 'ledger-purge': {
+      const purgeId = el.dataset.id || '';
+      if (confirm('彻底删除这个回收站账本？此操作不可恢复。')) {
+        state.meta.deletedLedgers = (state.meta.deletedLedgers || []).filter(function(x){ return x.id !== purgeId; });
+        save(); renderToolPage(); toast('已彻底删除');
+      }
+      break;
+    }
     case 'voice-add': startVoiceInput(); break;
   }
 });
@@ -8705,6 +9189,16 @@ document.addEventListener('input', function(e){
     renderSearchResultsOnly();
   } else if (t.id === 'recType') {
     toolState.recType = t.value === 'income' ? 'income' : 'expense';
+  }
+});
+document.addEventListener('change', function(e){
+  const t = e.target;
+  if (!t) return;
+  if (t.id === 'aaAddPayer' || t.id === 'aaAddMode' || (t.dataset && (t.dataset.aaAddMember || t.dataset.aaAddExact))) {
+    aaRefreshAddPreview();
+  }
+  if (t.id === 'aaCalcPayer' || t.id === 'aaCalcMode' || (t.dataset && (t.dataset.aaCalcMember || t.dataset.aaCalcExact))) {
+    aaReadCalcForm();
   }
 });
 
@@ -8788,6 +9282,13 @@ window.__lizi = {
   applyTemplate: applyTemplate,
   scheduleDailyReminder: scheduleDailyReminder,
   getCalendarHtml: renderCalendarTool,
+  aaMembers: aaMembers,
+  aaSplitAmounts: aaSplitAmounts,
+  aaNetBalances: aaNetBalances,
+  aaSettlePlan: aaSettlePlan,
+  checkInStats: checkInStats,
+  renderAaTool: renderAaTool,
+  renderTicketModule: renderTicketModule,
   mergeBackupObject: mergeBackupObject,
   buildBackupObject: buildBackupObject,
   encryptBackupText: encryptBackupText,

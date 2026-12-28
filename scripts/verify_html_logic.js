@@ -74,4 +74,63 @@ assert.strictEqual(sandbox.normImportId('__proto__'), '');
 assert.strictEqual(sandbox.normImportId('has space'), '');
 assert.strictEqual(sandbox.normImportId(null), '');
 
+// AA 分账与结算算法（纯函数，用最小沙箱执行）
+const aaPad = n => String(n).padStart(2, '0');
+const aaSandbox = { state: { records: [], meta: { members: [{ id: 'me', name: '我', isMe: true }], settlements: [] } } };
+Object.assign(aaSandbox, {
+  money: sandbox.money,
+  isValidImportDate: sandbox.isValidImportDate,
+  pad: aaPad,
+  ymd: d => d.getFullYear() + '-' + aaPad(d.getMonth() + 1) + '-' + aaPad(d.getDate()),
+  parseYmd: s => { const a = String(s).split('-').map(Number); return new Date(a[0], (a[1] || 1) - 1, a[2] || 1); },
+  addDays: (d, n) => { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() + n); return x; },
+  cleanImportText: sandbox.cleanImportText,
+  deepClone: v => JSON.parse(JSON.stringify(v)),
+  uid: () => 't' + Math.random().toString(36).slice(2),
+  esc: s => String(s == null ? '' : s),
+  catById: () => ({ name: '其他' }),
+  toast: () => {}, save: () => {}, render: () => {}, renderToolPage: () => {},
+  $: () => null, $$: () => []
+});
+vm.createContext(aaSandbox);
+vm.runInContext([
+  extractFunction(appScript, 'aaMembers'),
+  extractFunction(appScript, 'aaSplitAmounts'),
+  extractFunction(appScript, 'aaNetBalances'),
+  extractFunction(appScript, 'aaSettlePlan'),
+  extractFunction(appScript, 'checkInStats')
+].join('\n'), aaSandbox);
+
+const plain = v => JSON.parse(JSON.stringify(v));
+// 均摊尾差分摊到前几人，保证合计与账单完全一致
+assert.deepStrictEqual(plain(aaSandbox.aaSplitAmounts({ amount: 100, split: { participants: ['me', 'a', 'b'] } })), [
+  { id: 'me', amount: 34 }, { id: 'a', amount: 33 }, { id: 'b', amount: 33 }
+]);
+// 按金额校验合计不符时回退均摊
+assert.deepStrictEqual(plain(aaSandbox.aaSplitAmounts({ amount: 100, split: { participants: ['me', 'a'], mode: 'exact', exact: { me: 10, a: 10 } } })), [
+  { id: 'me', amount: 50 }, { id: 'a', amount: 50 }
+]);
+
+// 三人 AA 午餐 90 元 + 小明 AA 打车 20 元 → 最少转账方案
+aaSandbox.state.meta.members = [
+  { id: 'me', name: '我', isMe: true }, { id: 'a', name: '小明' }, { id: 'b', name: '小红' }
+];
+aaSandbox.state.records = [
+  { id: 'r1', type: 'expense', amount: 9000, date: '2026-12-28', split: { payer: 'me', participants: ['me', 'a', 'b'], mode: 'equal' } },
+  { id: 'r2', type: 'expense', amount: 2000, date: '2026-12-28', split: { payer: 'a', participants: ['me', 'a'], mode: 'equal' } }
+];
+const plan = plain(aaSandbox.aaSettlePlan());
+assert.deepStrictEqual(plan, [{ from: 'a', to: 'me', amount: 2000 }, { from: 'b', to: 'me', amount: 3000 }]);
+// 登记结算后净额归零
+aaSandbox.state.meta.settlements = plan.map((p, i) => ({ id: 's' + i, from: p.from, to: p.to, amount: p.amount }));
+assert.deepStrictEqual(plain(aaSandbox.aaSettlePlan()), []);
+
+// 连续打卡统计
+const today = new Date();
+const d0 = d => d.getFullYear() + '-' + aaPad(d.getMonth() + 1) + '-' + aaPad(d.getDate());
+aaSandbox.state.records = [
+  { date: d0(aaSandbox.addDays(today, -1)) }, { date: d0(aaSandbox.addDays(today, -2)) }
+];
+assert.strictEqual(aaSandbox.checkInStats().streak, 2);
+
 console.log('HTML utility checks passed');
