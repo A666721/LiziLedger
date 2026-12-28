@@ -76,8 +76,18 @@ public class MainActivity extends Activity {
     private static final int MAX_CLOUD_RESPONSE = 2 * 1024 * 1024;
     private static final int MAX_WEBDAV_RESPONSE = 8 * 1024 * 1024;
     private static final int MAX_FX_RESPONSE = 256 * 1024;
-    private static final String FX_API_HOST = "api.frankfurter.dev";
-    private static final String FX_API_URL = "https://api.frankfurter.dev/v1/latest?base=CNY";
+    private static final String[] FX_PROVIDER_IDS = {
+        "frankfurter", "erapi", "currencyapi", "currencyapi_cdn"
+    };
+    private static final String[] FX_PROVIDER_HOSTS = {
+        "api.frankfurter.dev", "open.er-api.com", "latest.currency-api.pages.dev", "cdn.jsdelivr.net"
+    };
+    private static final String[] FX_PROVIDER_URLS = {
+        "https://api.frankfurter.dev/v1/latest?base=CNY",
+        "https://open.er-api.com/v6/latest/CNY",
+        "https://latest.currency-api.pages.dev/v1/currencies/cny.json",
+        "https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/cny.json"
+    };
     static final String ACTION_WIDGET_ADD = "com.lizi.ledger.ACTION_WIDGET_ADD";
     static final String ACTION_OPEN_TOOL = "com.lizi.ledger.ACTION_OPEN_TOOL";
     static final String ACTION_OPEN_APP = "com.lizi.ledger.ACTION_OPEN_APP";
@@ -634,17 +644,35 @@ public class MainActivity extends Activity {
         }
     }
 
-    private String fxRequestSync() {
+    private static String fxProviderUrl(String provider) {
+        if (provider == null) return null;
+        for (int i = 0; i < FX_PROVIDER_IDS.length; i++) {
+            if (FX_PROVIDER_IDS[i].equals(provider)) return FX_PROVIDER_URLS[i];
+        }
+        return null;
+    }
+
+    private static boolean fxIsAllowedHost(String host) {
+        if (host == null) return false;
+        for (String allowed : FX_PROVIDER_HOSTS) {
+            if (allowed.equals(host)) return true;
+        }
+        return false;
+    }
+
+    private String fxRequestSync(String provider) {
         HttpURLConnection conn = null;
         try {
-            URL url = new URL(FX_API_URL);
+            String target = fxProviderUrl(provider);
+            if (target == null) return fxError("未知汇率来源");
+            URL url = new URL(target);
             if (!"https".equalsIgnoreCase(url.getProtocol())) return fxError("汇率接口仅支持 HTTPS");
-            if (!FX_API_HOST.equals(normalizeHost(url.getHost()))) return fxError("汇率接口域名不被允许");
+            if (!fxIsAllowedHost(normalizeHost(url.getHost()))) return fxError("汇率接口域名不被允许");
             if (url.getPort() != -1 && url.getPort() != 443) return fxError("汇率接口仅支持 HTTPS 默认端口");
             if (url.getUserInfo() != null) return fxError("汇率接口地址格式不正确");
             conn = (HttpURLConnection) url.openConnection();
-            conn.setConnectTimeout(12000);
-            conn.setReadTimeout(15000);
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(8000);
             conn.setRequestMethod("GET");
             conn.setInstanceFollowRedirects(false);
             conn.setUseCaches(false);
@@ -674,6 +702,7 @@ public class MainActivity extends Activity {
             boolean ok = status >= 200 && status < 300;
             ret.put("ok", ok);
             ret.put("status", status);
+            ret.put("provider", provider);
             ret.put("body", text);
             if (!ok) ret.put("error", "汇率服务返回错误");
             return ret.toString();
@@ -1086,11 +1115,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void fxRatesAsync(final String reqId) {
+        public void fxRatesAsync(final String reqId, final String provider) {
             if (reqId == null || reqId.isEmpty()) return;
             Thread worker = new Thread(new Runnable() {
                 @Override public void run() {
-                    String res = fxRequestSync();
+                    String res = fxRequestSync(provider);
                     if (webView == null || isFinishing() || isDestroyed()) return;
                     if (fxResponses.size() > 20) fxResponses.clear();
                     fxResponses.put(reqId, res);

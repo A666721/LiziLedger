@@ -989,24 +989,49 @@ assert.strictEqual(tokenStart.ok, true);
 assert.strictEqual(lastStartedToken, secureToken);
 assert.strictEqual(nativeStartCalls, 1);
 
-// 8.5 Frankfurter 汇率同步：固定响应转换、24 小时过期、手动/自动双数据互不覆盖
+// 8.5 多来源汇率同步：响应转换、24 小时过期、失败回退、手动/自动双数据互不覆盖
 const fxSandbox = { state: { meta: { fxRates: { USD: 7.2 }, fxAutoRates: { EUR: 7.8 }, fxMode: 'manual', fxAutoSync: false, fxRateDate: '', fxSyncAt: 0, fxSource: '' } }, toasts: [], ui: { tool: 'other' } };
 fxSandbox.window = fxSandbox;
+fxSandbox.setTimeout = function(){ return 1; };
+fxSandbox.clearTimeout = function(){};
 vm.createContext(fxSandbox);
 vm.runInContext([
   extractConst(appScript, 'FX_API_SOURCE'),
+  extractConst(appScript, 'FX_PROVIDERS'),
+  extractConst(appScript, 'FX_FIAT_CODES'),
   extractConst(appScript, 'FX_SYNC_INTERVAL_MS'),
   extractConst(appScript, 'FX_SYNC_CHECK_MS'),
+  'let fxSyncPending = false; let fxSyncWaiter = null; let fxSyncTimeout = null; let fxSyncSeq = 0;',
   extractFunction(appScript, 'sanitizeFxRatesValue'),
   extractFunction(appScript, 'fxManualRates'),
   extractFunction(appScript, 'fxAutoRates'),
   extractFunction(appScript, 'fxHasAutoRates'),
   extractFunction(appScript, 'fxActiveMode'),
   extractFunction(appScript, 'fxRates'),
+  extractFunction(appScript, 'fxNative'),
+  extractFunction(appScript, 'fxProviderName'),
   extractFunction(appScript, 'fxSyncExpired'),
+  extractFunction(appScript, 'fxPayloadData'),
+  extractFunction(appScript, 'fxRatesFromCnyMap'),
+  extractFunction(appScript, 'fxParseProviderPayload'),
   extractFunction(appScript, 'fxParseFrankfurterPayload'),
-  extractFunction(appScript, 'fxApplySyncResult')
+  extractFunction(appScript, 'fxApplySyncResult'),
+  extractFunction(appScript, 'fxSyncFinishFailure'),
+  extractFunction(appScript, 'fxSyncAttempt'),
+  extractFunction(appScript, 'fxSyncNow')
 ].join('\n'), fxSandbox);
+const fxRespStart = appScript.indexOf('window.__liziFxResponse = function(reqId){');
+assert(fxRespStart >= 0, 'window.__liziFxResponse assignment not found');
+let fxRespDepth = 0, fxRespStarted = false, fxRespEnd = -1;
+for (let i = fxRespStart; i < appScript.length; i++) {
+  if (appScript[i] === '{') { fxRespDepth++; fxRespStarted = true; }
+  else if (appScript[i] === '}') {
+    fxRespDepth--;
+    if (fxRespStarted && fxRespDepth === 0) { fxRespEnd = i + 1; break; }
+  }
+}
+assert(fxRespEnd > fxRespStart, 'window.__liziFxResponse body not closed');
+vm.runInContext(appScript.slice(fxRespStart, fxRespEnd) + ';', fxSandbox);
 fxSandbox.save = function(){};
 fxSandbox.render = function(){};
 fxSandbox.renderToolPage = function(){};
@@ -1049,5 +1074,62 @@ assert.strictEqual(fxSandbox.state.meta.fxRates.USD, 7.2, 'auto sync must not ov
 assert.strictEqual(fxSandbox.state.meta.fxRateDate, '2026-12-28');
 assert.strictEqual(fxSandbox.state.meta.fxSyncAt, fxNow);
 assert(fxSandbox.state.meta.fxSource.indexOf('Frankfurter') >= 0);
+
+const parsedEr = fxSandbox.fxParseProviderPayload('erapi', {
+  ok: true, status: 200, provider: 'erapi',
+  body: JSON.stringify({ result: 'success', base_code: 'CNY', time_last_update_unix: 1798416151, rates: { USD: 0.149573, EUR: 0.139825 } })
+}, fxNow);
+assert.strictEqual(parsedEr.rates.USD, Math.round((1 / 0.149573) * 1000000) / 1000000);
+assert.strictEqual(parsedEr.rates.EUR, Math.round((1 / 0.139825) * 1000000) / 1000000);
+assert.strictEqual(parsedEr.date, '2026-12-28');
+assert(parsedEr.source.indexOf('ExchangeRate-API') >= 0);
+assert.throws(function(){ fxSandbox.fxParseProviderPayload('erapi', { ok: true, status: 200, body: JSON.stringify({ result: 'error', base_code: 'CNY' }) }, fxNow); }, /返回失败/);
+const parsedCur = fxSandbox.fxParseProviderPayload('currencyapi_cdn', {
+  ok: true, status: 200,
+  body: JSON.stringify({ date: '2026-12-28', cny: { usd: 0.14959434, eur: 0.14, btc: 0.000001, xau: 0.0001, '1inch': 1 } })
+}, fxNow);
+assert.strictEqual(parsedCur.rates.USD, Math.round((1 / 0.14959434) * 1000000) / 1000000);
+assert.strictEqual(parsedCur.rates.EUR, Math.round((1 / 0.14) * 1000000) / 1000000);
+assert.strictEqual(parsedCur.rates.BTC, undefined);
+assert.strictEqual(parsedCur.rates.XAU, undefined);
+assert.strictEqual(parsedCur.rates['1INCH'], undefined);
+assert.strictEqual(parsedCur.date, '2026-12-28');
+assert(parsedCur.source.indexOf('jsDelivr') >= 0);
+
+let fxProviderCalls = [];
+let fxLastReqId = '';
+let fxNativeResponse = '';
+fxSandbox.LizhiNative = {
+  fxRatesAsync: function(reqId, provider){ fxProviderCalls.push(provider); fxLastReqId = reqId; },
+  takeFxResponse: function(reqId){ return fxNativeResponse; }
+};
+fxSandbox.state.meta = { fxRates: { USD: 7.2 }, fxAutoRates: { EUR: 7.8 }, fxMode: 'manual', fxAutoSync: false, fxRateDate: '2026-12-27', fxSyncAt: fxNow, fxSource: 'old' };
+fxSandbox.toasts = [];
+fxSandbox.fxSyncNow({ silent: false, switchToAuto: true });
+assert.deepStrictEqual(JSON.parse(JSON.stringify(fxProviderCalls)), ['frankfurter']);
+fxNativeResponse = JSON.stringify({ ok: false, error: 'blocked' });
+fxSandbox.__liziFxResponse(fxLastReqId);
+assert.deepStrictEqual(JSON.parse(JSON.stringify(fxProviderCalls)), ['frankfurter', 'erapi']);
+fxSandbox.__liziFxResponse(fxLastReqId);
+assert.deepStrictEqual(JSON.parse(JSON.stringify(fxProviderCalls)), ['frankfurter', 'erapi', 'currencyapi']);
+fxNativeResponse = JSON.stringify({ ok: true, status: 200, provider: 'currencyapi', body: JSON.stringify({ date: '2026-12-28', cny: { usd: 0.15 } }) });
+fxSandbox.__liziFxResponse(fxLastReqId);
+assert.deepStrictEqual(JSON.parse(JSON.stringify(fxProviderCalls)), ['frankfurter', 'erapi', 'currencyapi']);
+assert.strictEqual(fxSandbox.state.meta.fxMode, 'auto');
+assert.strictEqual(fxSandbox.state.meta.fxAutoRates.USD, 6.666667);
+assert.strictEqual(fxSandbox.state.meta.fxRates.USD, 7.2, 'fallback sync must not overwrite manual rates');
+assert(fxSandbox.state.meta.fxSource.indexOf('currency-api') >= 0);
+assert(fxSandbox.toasts.some(function(t){ return t.indexOf('汇率同步成功') >= 0; }));
+const fxAutoBeforeFailure = JSON.stringify(fxSandbox.state.meta.fxAutoRates);
+fxProviderCalls = [];
+fxSandbox.toasts = [];
+fxNativeResponse = JSON.stringify({ ok: false, error: 'blocked' });
+fxSandbox.fxSyncNow({ silent: false, switchToAuto: false });
+for (let i = 0; i < 4; i++) fxSandbox.__liziFxResponse(fxLastReqId);
+assert.deepStrictEqual(JSON.parse(JSON.stringify(fxProviderCalls)), ['frankfurter', 'erapi', 'currencyapi', 'currencyapi_cdn']);
+assert.strictEqual(JSON.stringify(fxSandbox.state.meta.fxAutoRates), fxAutoBeforeFailure, 'all providers failing must keep old auto rates');
+assert.strictEqual(fxSandbox.state.meta.fxRates.USD, 7.2);
+assert.strictEqual(vm.runInContext('fxSyncPending', fxSandbox), false);
+assert(fxSandbox.toasts.some(function(t){ return t.indexOf('汇率同步失败') >= 0; }));
 
 console.log('HTML data-loss regression checks passed');

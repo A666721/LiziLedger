@@ -9847,9 +9847,11 @@ function delCatRule(id){
   toast('已删除分类规则');
 }
 
-/* ---------------- 汇率换算（手动汇率 + Frankfurter 自动参考汇率） ---------------- */
+/* ---------------- 汇率换算（手动汇率 + 多来源每日参考汇率自动同步） ---------------- */
 const FX_PRESET = { USD: 7.20, HKD: 0.92, EUR: 7.80, JPY: 0.048, GBP: 9.10 };
 const FX_API_SOURCE = 'Frankfurter（api.frankfurter.dev）';
+const FX_PROVIDERS = [{ id: 'frankfurter', name: 'Frankfurter（api.frankfurter.dev）' }, { id: 'erapi', name: 'ExchangeRate-API（open.er-api.com）' }, { id: 'currencyapi', name: 'currency-api（latest.currency-api.pages.dev）' }, { id: 'currencyapi_cdn', name: 'currency-api · jsDelivr（cdn.jsdelivr.net）' }];
+const FX_FIAT_CODES = ' AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HRK HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SOS SRD SSP STN SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VEF VES VND VUV WST YER ZAR ZMW ZWL ';
 const FX_SYNC_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const FX_SYNC_CHECK_MS = 60 * 60 * 1000;
 let fxSyncPending = false;
@@ -9881,6 +9883,12 @@ function fxNative(){
   } catch(e) {}
   return null;
 }
+function fxProviderName(providerId){
+  for (let i = 0; i < FX_PROVIDERS.length; i++) {
+    if (FX_PROVIDERS[i].id === providerId) return FX_PROVIDERS[i].name;
+  }
+  return FX_API_SOURCE;
+}
 function fxSyncExpired(now){
   const at = Number(state.meta && state.meta.fxSyncAt);
   if (!(at > 0) || !fxHasAutoRates()) return true;
@@ -9896,12 +9904,13 @@ function fxSyncStatusText(){
   return '自动汇率 ' + Object.keys(fxAutoRates()).length + ' 个币种 · 汇率日期：' + (meta.fxRateDate || '未知') +
     ' · 同步时间：' + synced + ' · 来源：' + (meta.fxSource || FX_API_SOURCE);
 }
-function fxParseFrankfurterPayload(resp, fetchedAt){
+function fxPayloadData(resp, providerId){
   let payload = resp;
   if (typeof payload === 'string') {
     try { payload = JSON.parse(payload); } catch(e) { throw new Error('汇率响应格式错误'); }
   }
   if (!payload || typeof payload !== 'object') throw new Error('汇率响应为空');
+  if (payload.provider && providerId && String(payload.provider) !== String(providerId)) throw new Error('汇率来源不匹配');
   if (payload.ok === false) throw new Error(payload.error || '汇率同步失败');
   if (payload.status && (payload.status < 200 || payload.status >= 300)) throw new Error('汇率服务返回 ' + payload.status);
   let data = payload;
@@ -9909,15 +9918,18 @@ function fxParseFrankfurterPayload(resp, fetchedAt){
     try { data = JSON.parse(payload.body); } catch(e) { throw new Error('汇率响应格式错误'); }
   }
   if (!data || typeof data !== 'object') throw new Error('汇率响应为空');
-  if (String(data.base || '').toUpperCase() !== 'CNY') throw new Error('汇率基准币种不是 CNY');
-  if (!data.rates || typeof data.rates !== 'object' || Array.isArray(data.rates)) throw new Error('汇率数据无效');
+  return data;
+}
+function fxRatesFromCnyMap(rawRates, fiatOnly){
+  if (!rawRates || typeof rawRates !== 'object' || Array.isArray(rawRates)) throw new Error('汇率数据无效');
   const out = {};
   let count = 0;
-  Object.keys(data.rates).forEach(function(rawCode){
+  Object.keys(rawRates).forEach(function(rawCode){
     if (count >= 200) return;
     const code = String(rawCode || '').trim().toUpperCase();
     if (code === 'CNY' || !/^[A-Z]{2,6}$/.test(code) || Object.prototype.hasOwnProperty.call(out, code)) return;
-    const rate = Number(data.rates[rawCode]);
+    if (fiatOnly && FX_FIAT_CODES.indexOf(' ' + code + ' ') < 0) return;
+    const rate = Number(rawRates[rawCode]);
     if (!isFinite(rate) || rate <= 0) return;
     const cny = 1 / rate;
     if (!isFinite(cny) || cny <= 0 || cny > 1000000) return;
@@ -9925,12 +9937,46 @@ function fxParseFrankfurterPayload(resp, fetchedAt){
     count++;
   });
   if (!count) throw new Error('汇率数据为空');
+  return out;
+}
+function fxParseProviderPayload(providerId, resp, fetchedAt){
+  const data = fxPayloadData(resp, providerId);
+  const fetched = Number.isFinite(fetchedAt) && fetchedAt > 0 ? fetchedAt : Date.now();
+  const source = fxProviderName(providerId);
+  if (providerId === 'erapi') {
+    if (String(data.result || '') !== 'success') throw new Error('汇率接口返回失败');
+    if (String(data.base_code || '').toUpperCase() !== 'CNY') throw new Error('汇率基准币种不是 CNY');
+    const rates = fxRatesFromCnyMap(data.rates, false);
+    const ts = Number(data.time_last_update_unix);
+    const date = isFinite(ts) && ts > 0 ? new Date(ts * 1000).toISOString().slice(0, 10) : '';
+    return { rates: rates, date: date, fetchedAt: fetched, source: source, provider: providerId };
+  }
+  if (providerId === 'currencyapi' || providerId === 'currencyapi_cdn') {
+    if (!data.cny || typeof data.cny !== 'object' || Array.isArray(data.cny)) throw new Error('汇率数据无效');
+    const rates = fxRatesFromCnyMap(data.cny, true);
+    const rawDate = String(data.date || '');
+    return {
+      rates: rates,
+      date: /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : '',
+      fetchedAt: fetched,
+      source: source,
+      provider: providerId
+    };
+  }
+  if (providerId !== 'frankfurter') throw new Error('未知汇率来源');
+  if (String(data.base || '').toUpperCase() !== 'CNY') throw new Error('汇率基准币种不是 CNY');
+  const rates = fxRatesFromCnyMap(data.rates, false);
+  const rawDate = String(data.date || '');
   return {
-    rates: out,
-    date: /^\d{4}-\d{2}-\d{2}$/.test(String(data.date || '')) ? String(data.date) : '',
-    fetchedAt: Number.isFinite(fetchedAt) && fetchedAt > 0 ? fetchedAt : Date.now(),
-    source: FX_API_SOURCE
+    rates: rates,
+    date: /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : '',
+    fetchedAt: fetched,
+    source: source,
+    provider: providerId
   };
+}
+function fxParseFrankfurterPayload(resp, fetchedAt){
+  return fxParseProviderPayload('frankfurter', resp, fetchedAt);
 }
 function fxApplySyncResult(result, switchToAuto){
   const meta = state.meta;
@@ -9955,6 +10001,31 @@ function fxStartAutoSyncTimer(){
   if (fxAutoSyncTimer) return;
   fxAutoSyncTimer = setInterval(function(){ fxMaybeAutoSync(); }, FX_SYNC_CHECK_MS);
 }
+function fxSyncFinishFailure(pending, msg){
+  if (fxSyncTimeout) { clearTimeout(fxSyncTimeout); fxSyncTimeout = null; }
+  fxSyncPending = false;
+  fxSyncWaiter = null;
+  if (!pending.silent) toast('汇率同步失败：' + (msg || '数据无效'));
+  if (ui.tool === 'fx') renderToolPage();
+}
+function fxSyncAttempt(pending){
+  if (!pending || fxSyncWaiter !== pending) return;
+  const provider = FX_PROVIDERS[pending.index];
+  if (!provider) { fxSyncFinishFailure(pending, pending.lastError); return; }
+  const n = fxNative();
+  if (!n) { fxSyncFinishFailure(pending, '当前环境不支持自动同步（需 Android App）'); return; }
+  const reqId = 'fx' + Date.now().toString(36) + (++fxSyncSeq).toString(36);
+  pending.reqId = reqId;
+  pending.provider = provider;
+  if (ui.tool === 'fx') renderToolPage();
+  try {
+    n.fxRatesAsync(reqId, provider.id);
+  } catch(e) {
+    pending.lastError = e && e.message ? e.message : '无法发起请求';
+    pending.index++;
+    fxSyncAttempt(pending);
+  }
+}
 function fxSyncNow(options){
   const opts = options || {};
   const n = fxNative();
@@ -9966,47 +10037,52 @@ function fxSyncNow(options){
     if (!opts.silent) toast('汇率同步中，请稍候');
     return false;
   }
-  const reqId = 'fx' + Date.now().toString(36) + (++fxSyncSeq).toString(36);
   fxSyncPending = true;
-  fxSyncWaiter = { reqId: reqId, silent: !!opts.silent, switchToAuto: !!opts.switchToAuto };
-  if (ui.tool === 'fx') renderToolPage();
-  try {
-    n.fxRatesAsync(reqId);
-  } catch(e) {
-    fxSyncPending = false;
-    fxSyncWaiter = null;
-    if (!opts.silent) toast('汇率同步失败：' + (e && e.message ? e.message : '无法发起请求'));
-    if (ui.tool === 'fx') renderToolPage();
-    return false;
-  }
+  fxSyncWaiter = {
+    index: 0, reqId: '', provider: null, lastError: '',
+    silent: !!opts.silent, switchToAuto: !!opts.switchToAuto
+  };
   fxSyncTimeout = setTimeout(function(){
-    if (!fxSyncPending || !fxSyncWaiter || fxSyncWaiter.reqId !== reqId) return;
+    if (!fxSyncPending || !fxSyncWaiter) return;
     fxSyncPending = false;
     fxSyncWaiter = null;
     if (!opts.silent) toast('汇率同步超时，请稍后再试');
     if (ui.tool === 'fx') renderToolPage();
-  }, 25000);
+  }, 45000);
+  fxSyncAttempt(fxSyncWaiter);
   return true;
 }
 if (typeof window !== 'undefined') {
   window.__liziFxResponse = function(reqId){
     const pending = fxSyncWaiter;
-    if (!pending || pending.reqId !== reqId) return;
-    if (fxSyncTimeout) { clearTimeout(fxSyncTimeout); fxSyncTimeout = null; }
+    if (!pending || pending.reqId !== reqId || !pending.provider) return;
     let raw = '';
     try {
       if (window.LizhiNative && typeof window.LizhiNative.takeFxResponse === 'function') raw = window.LizhiNative.takeFxResponse(reqId) || '';
     } catch(e) { raw = ''; }
-    fxSyncPending = false;
-    fxSyncWaiter = null;
+    let parsed = null;
     try {
-      const parsed = fxParseFrankfurterPayload(raw, Date.now());
-      fxApplySyncResult(parsed, pending.switchToAuto);
-      if (!pending.silent) toast('汇率同步成功' + (pending.switchToAuto ? '，已切换为自动汇率' : ''));
+      parsed = fxParseProviderPayload(pending.provider.id, raw, Date.now());
     } catch(e) {
-      if (!pending.silent) toast('汇率同步失败：' + (e && e.message ? e.message : '数据无效'));
-      if (ui.tool === 'fx') renderToolPage();
+      pending.lastError = e && e.message ? e.message : '数据无效';
     }
+    if (parsed) {
+      if (fxSyncTimeout) { clearTimeout(fxSyncTimeout); fxSyncTimeout = null; }
+      fxSyncPending = false;
+      const waiter = fxSyncWaiter;
+      fxSyncWaiter = null;
+      try {
+        fxApplySyncResult(parsed, waiter.switchToAuto);
+        if (!waiter.silent) toast('汇率同步成功（' + parsed.source + '）' + (waiter.switchToAuto ? '，已切换为自动汇率' : ''));
+      } catch(e) {
+        if (!waiter.silent) toast('汇率同步失败：' + (e && e.message ? e.message : '数据无效'));
+        if (ui.tool === 'fx') renderToolPage();
+      }
+      return;
+    }
+    pending.index++;
+    if (pending.index < FX_PROVIDERS.length) fxSyncAttempt(pending);
+    else fxSyncFinishFailure(pending, pending.lastError);
   };
 }
 function fxSetMode(mode){
@@ -10067,9 +10143,11 @@ function renderFxTool(){
     return '<div class="aa-member-row"><span class="lr-ico">💱</span><span class="lr-txt"><b>' + esc(c) + '</b><small>1 ' + esc(c) + ' = ¥' + manual[c] + '</small></span>' +
       '<button class="tool-mini danger" data-action="fx-del" data-code="' + esc(c) + '">删除</button></div>';
   }).join('') : '<div class="tool-empty">还没有手动汇率，可点「载入示例」或手动添加</div>';
-  const status = fxSyncPending ? '正在同步 Frankfurter 汇率…' : fxSyncStatusText();
+  const status = (fxSyncPending && fxSyncWaiter && fxSyncWaiter.provider)
+    ? '正在尝试 ' + fxSyncWaiter.provider.name + '…'
+    : (fxSyncPending ? '正在同步汇率…' : fxSyncStatusText());
   return '<div class="tool-scroll">' +
-    '<section class="tool-card"><div class="tool-card-title"><span>汇率换算</span><small>' + (active === 'auto' ? 'Frankfurter 每日参考汇率' : '手动汇率 · 离线') + '</small></div>' +
+    '<section class="tool-card"><div class="tool-card-title"><span>汇率换算</span><small>' + (active === 'auto' ? '每日参考汇率' : '手动汇率 · 离线') + '</small></div>' +
       '<div class="tool-form-grid">' +
         '<label>方向<select class="tool-input" id="fxDir"><option value="toCny"' + (toolState.fxDir === 'toCny' ? ' selected' : '') + '>外币 → 人民币</option><option value="toFx"' + (toolState.fxDir === 'toFx' ? ' selected' : '') + '>人民币 → 外币</option></select></label>' +
         '<label>币种<select class="tool-input" id="fxCode">' + codeOpts + '</select></label>' +
@@ -10078,7 +10156,7 @@ function renderFxTool(){
       '<button class="tool-btn primary" data-action="fx-calc">换算</button>' +
       '<div class="aa-preview" id="fxResult">' + fxResultHtml() + '</div>' +
       '<p class="tool-hint">' + (active === 'auto'
-        ? '当前使用 Frankfurter 自动汇率（每日参考汇率，非秒级实时行情）；不会改写历史账单的金额与币种。'
+        ? '当前使用自动汇率（每日参考汇率，非秒级实时行情）；不会改写历史账单的金额与币种。'
         : '当前使用手动汇率；自动汇率单独保存，不会覆盖这里的手动值，也不会改变已有账单的金额与币种。') + '</p>' +
     '</section>' +
     '<section class="tool-card"><div class="tool-card-title"><span>汇率来源与同步</span><small>' + (meta.fxAutoSync ? '自动同步已开启' : '自动同步已关闭') + '</small></div>' +
@@ -10091,7 +10169,7 @@ function renderFxTool(){
         '<button class="tool-btn primary" data-action="fx-sync"' + (fxSyncPending ? ' disabled' : '') + '>' + (fxSyncPending ? '同步中…' : '立即同步') + '</button>' +
         '<button class="tool-btn ghost" data-action="fx-autosync">自动同步：' + (meta.fxAutoSync ? '已开启' : '已关闭') + '</button>' +
       '</div>' +
-      '<p class="tool-hint">数据来自 Frankfurter 官方公共接口（无需 API Key），仅访问 api.frankfurter.dev；提供每日参考汇率，并非秒级实时行情。每 24 小时检查一次，进入本页时也会检查是否过期；同步失败不会覆盖已有汇率，历史账单不受影响。</p>' +
+      '<p class="tool-hint">自动汇率依次尝试 Frankfurter（优先）、ExchangeRate-API、currency-api（pages.dev / jsDelivr），均无需 API Key；原生层仅允许访问 api.frankfurter.dev、open.er-api.com、latest.currency-api.pages.dev、cdn.jsdelivr.net。提供每日参考汇率，并非秒级实时行情。每 24 小时检查一次，进入本页时也会检查是否过期；全部来源失败时不会覆盖已有汇率，历史账单不受影响。</p>' +
     '</section>' +
     '<section class="tool-card"><div class="tool-card-title"><span>手动汇率</span><small>' + manualCodes.length + ' 个</small></div>' + manualRows +
       '<div class="aa-form-row" style="margin-top:8px"><input class="tool-input" id="fxCodeInput" maxlength="6" placeholder="币种代码，如 USD" autocomplete="off"><input class="tool-input" id="fxRateInput" type="number" inputmode="decimal" min="0" step="0.0001" placeholder="1 外币 = ? 元"></div>' +
