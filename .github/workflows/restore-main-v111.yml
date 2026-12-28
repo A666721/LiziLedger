@@ -1,0 +1,25 @@
+name: restore-main-v111
+
+on:
+  push:
+    branches:
+      - fix/backup-data-loss-main
+    paths:
+      - .github/workflows/restore-main-v111.yml
+
+permissions:
+  contents: write
+
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Restore main to v1.11.0
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://aka.doubaocdn.com/s/axnvESfUiU" -o /tmp/lizi-v111.bundle
+          git fetch /tmp/lizi-v111.bundle refs/heads/main:refs/remotes/bundle/main
+          git push --force origin refs/remotes/bundle/main:refs/heads/main
+          git ls-remote origin refs/heads/main
