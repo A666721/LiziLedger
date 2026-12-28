@@ -220,3 +220,698 @@ assert.strictEqual(badJson.ok, false);
 assert.strictEqual(badJson.error, 'invalid_json');
 
 console.log('HTML utility checks passed');
+// 数据丢失回归测试：元数据字段保留、恶意/畸形元数据清洗、导入原子性与保存失败回滚。
+function extractBetween(source, startMarker, endMarker) {
+  const start = source.indexOf(startMarker);
+  assert(start >= 0, `Start marker not found: ${startMarker}`);
+  const end = source.indexOf(endMarker, start + startMarker.length);
+  assert(end > start, `End marker not found: ${endMarker}`);
+  return source.slice(start, end).trim();
+}
+
+const backupSandbox = {};
+vm.createContext(backupSandbox);
+vm.runInContext([
+  extractConst(appScript, 'SAFE_ID_RE'),
+  extractConst(appScript, 'parseYmd'),
+  extractConst(appScript, 'own'),
+  extractConst(appScript, 'uid'),
+  extractConst(appScript, 'isPayId'),
+  extractConst(appScript, 'CUSTOM_CAT_COLORS'),
+  extractConst(appScript, 'DEFAULT_HOME_MODULES'),
+  'const HOME_MODULES = ["overview","periods","recent","daily","category","budget","calendar","top5","monthly","savings","ticket"].map(function(id){ return { id: id }; });',
+  'const PAY_MAP = { wechat:{}, alipay:{}, bankcard:{}, cash:{}, other:{} };',
+  extractFunction(appScript, 'isValidImportDate'),
+  extractFunction(appScript, 'cleanImportText'),
+  extractFunction(appScript, 'normImportId'),
+  extractFunction(appScript, 'parseTags'),
+  extractFunction(appScript, 'sanitizeCentsValue'),
+  extractFunction(appScript, 'sanitizeIncomeGoalValue'),
+  extractFunction(appScript, 'sanitizeAlertsObject'),
+  extractFunction(appScript, 'sanitizeRecurringRule'),
+  extractFunction(appScript, 'sanitizeDebtPayment'),
+  extractFunction(appScript, 'sanitizeDebt'),
+  extractFunction(appScript, 'sanitizeSavingsGoal'),
+  extractFunction(appScript, 'sanitizeCatBudgets'),
+  extractFunction(appScript, 'sanitizeTemplate'),
+  extractFunction(appScript, 'sanitizeCardsList'),
+  extractFunction(appScript, 'sanitizeMembersValue'),
+  extractFunction(appScript, 'sanitizeSettlementItem'),
+  extractFunction(appScript, 'sanitizeSettlementsValue'),
+  extractFunction(appScript, 'sanitizeRecordSplit'),
+  extractFunction(appScript, 'sanitizeDeletedRecordItem'),
+  extractFunction(appScript, 'sanitizeDeletedRecordsValue'),
+  extractFunction(appScript, 'sanitizeDeletedLedgerItem'),
+  extractFunction(appScript, 'sanitizeDeletedLedgersValue'),
+  extractFunction(appScript, 'sanitizeCatRuleItem'),
+  extractFunction(appScript, 'sanitizeCatRulesValue'),
+  extractFunction(appScript, 'sanitizeFxRatesValue'),
+  extractFunction(appScript, 'normalizeMetaObject'),
+  extractFunction(appScript, 'newLedgerObject'),
+  extractFunction(appScript, 'activeLedger'),
+  extractFunction(appScript, 'syncActiveLedgerSnapshot'),
+  extractFunction(appScript, 'syncStateFromActiveLedger'),
+  extractFunction(appScript, 'ledgerById'),
+  extractFunction(appScript, 'deepClone'),
+  extractFunction(appScript, 'sanitizeImportedRecord'),
+  extractFunction(appScript, 'mergeRecordsArray'),
+  extractBetween(appScript, 'function mergeCustomCatsInto(meta, src){', 'function mergeMetaInto('),
+  extractFunction(appScript, 'mergeMetaInto'),
+  extractFunction(appScript, 'sanitizeLedgerForBackup'),
+  extractFunction(appScript, 'buildBackupObject'),
+  extractFunction(appScript, 'mergeBackupObject'),
+].join('\n'), backupSandbox);
+
+backupSandbox.saveCalls = [];
+backupSandbox.failSave = false;
+backupSandbox.savedJson = '';
+backupSandbox.toasts = [];
+backupSandbox.renderCalls = 0;
+backupSandbox.closeCalls = 0;
+backupSandbox.save = function(opts){
+  backupSandbox.saveCalls.push(!!(opts && opts.silent));
+  if (backupSandbox.failSave) return false;
+  backupSandbox.savedJson = JSON.stringify(backupSandbox.state);
+  return true;
+};
+backupSandbox.render = function(){ backupSandbox.renderCalls++; };
+backupSandbox.closeToolPage = function(){ backupSandbox.closeCalls++; };
+backupSandbox.toast = function(msg){ backupSandbox.toasts.push(String(msg)); };
+backupSandbox.getCards = function(){ return (backupSandbox.state.meta && backupSandbox.state.meta.cards) || []; };
+
+function resetBackupState() {
+  backupSandbox.state = { activeLedgerId: 'l_daily', records: [], budget: 0, meta: {}, ledgers: [] };
+  backupSandbox.saveCalls = [];
+  backupSandbox.failSave = false;
+  backupSandbox.savedJson = '';
+  backupSandbox.toasts = [];
+  backupSandbox.renderCalls = 0;
+  backupSandbox.closeCalls = 0;
+  vm.runInContext('syncStateFromActiveLedger();', backupSandbox);
+}
+function snapshotState() { return JSON.parse(JSON.stringify(backupSandbox.state)); }
+
+// 1. 新账本导入：收入目标、提醒、首页布局、AA 分账/回收站/规则/汇率等新功能元数据都保留
+resetBackupState();
+const richBackup = {
+  app: '栗子记账',
+  version: 4,
+  ledgers: [{
+    id: 'l_import',
+    name: '导入账本',
+    icon: '📥',
+    template: 'daily',
+    budget: 500000,
+    records: [
+      { id: 'rec_1', type: 'expense', amount: 1200, cat: 'other', date: '2026-12-20', note: '测试' },
+      { id: 'rec_2', type: 'expense', amount: 3000, cat: 'other', date: '2026-12-21', note: 'AA 午餐', split: { payer: 'me', participants: ['me', 'm_1'], mode: 'exact', exact: { me: 1000, m_1: 2000 } } }
+    ],
+    meta: {
+      featurePackVersion: 3,
+      cards: ['招商银行', '招商银行', '   '],
+      lastPay: 'alipay', lastPayAcct: '余额',
+      incomeGoal: '12300',
+      alerts: { budgetEnabled: false, recurringEnabled: true, dailyEnabled: true, dailyTime: '08:15' },
+      homeModules: ['overview', 'savings', 'category'],
+      customCats: { expense: [{ id: 'c_1', name: '宠物', icon: '🐱', color: '#FF0000' }], income: [] },
+      recurring: [
+        { id: 'rc_1', type: 'expense', amount: '1000', cat: 'other', note: '房租', freq: 'monthly', dayOfMonth: 1, month: 1, nextDate: '2027-01-01', auto: true, enabled: true, pay: 'wechat' },
+        { id: 'rc_xss', type: 'expense"><img src=x onerror=1>', amount: 100, nextDate: '2027-01-01' },
+        { id: 'rc_neg', type: 'expense', amount: -5, nextDate: '2027-01-01' }
+      ],
+      debts: [{ id: 'db_1', type: 'receivable', person: '张三', amount: '5000', date: '2026-12-01', payments: [{ id: 'dp_1', amount: '1000', date: '2026-12-02' }] }],
+      catBudgets: { c_1: '20000' },
+      templates: [{ id: 'tp_1', name: '午餐', type: 'expense', amount: 2500, cat: 'other', pay: 'wechat' }],
+      savingsGoal: { name: '旅行', target: 800000, manualSaved: '10000' },
+      members: [{ id: 'me', name: '我', isMe: true }, { id: 'm_1', name: '小王', isMe: false }, { id: 'bad id', name: '无效', isMe: false }],
+      settlements: [{ id: 's_1', from: 'm_1', to: 'me', amount: '500', date: '2026-12-20', note: 'AA 结算' }],
+      deletedRecords: [{ id: 'del_1', deletedAt: 1700000000000, ledgerId: 'l_import', record: { id: 'del_1', type: 'expense', amount: 300, cat: 'other', date: '2026-12-05', split: { payer: 'me', participants: ['me', 'm_1'], mode: 'equal' } } }],
+      deletedLedgers: [{ id: 'l_old', deletedAt: 1700000000000, ledger: { id: 'l_old', name: '旧账本', icon: '📦', template: 'daily', budget: 10000, records: [{ id: 'old_rec', type: 'expense', amount: 400, cat: 'other', date: '2026-11-01' }], meta: { incomeGoal: 4200, recurring: [{ id: 'rc_old', type: 'income', amount: '200', cat: 'other', freq: 'monthly', nextDate: '2027-01-01' }] } } }],
+      catRules: [{ id: 'rule_1', type: 'expense', kw: ['瑞幸', '星巴克', '瑞幸'], cat: 'food' }, { id: 'rule_bad', type: 'expense', kw: [], cat: 'food' }],
+      fxRates: { usd: '7.2', 'bad key': 3 }
+    }
+  }],
+  activeLedgerId: 'l_import'
+};
+const richResult = backupSandbox.mergeBackupObject(richBackup);
+assert.strictEqual(richResult.added, 2);
+assert.strictEqual(backupSandbox.state.activeLedgerId, 'l_import');
+assert.strictEqual(backupSandbox.state.meta.incomeGoal, 12300);
+assert.strictEqual(backupSandbox.state.meta.alerts.budgetEnabled, false);
+assert.strictEqual(backupSandbox.state.meta.alerts.dailyEnabled, true);
+assert.strictEqual(backupSandbox.state.meta.alerts.dailyTime, '08:15');
+assert.deepStrictEqual(JSON.parse(JSON.stringify(backupSandbox.state.meta.homeModules)), ['overview', 'savings', 'category']);
+assert.deepStrictEqual(JSON.parse(JSON.stringify(backupSandbox.state.meta.cards)), ['招商银行']);
+assert.strictEqual(backupSandbox.state.meta.lastPay, 'alipay');
+assert.strictEqual(backupSandbox.state.meta.lastPayAcct, '余额');
+assert.strictEqual(backupSandbox.state.meta.recurring.length, 1);
+assert.strictEqual(backupSandbox.state.meta.recurring[0].amount, 1000);
+assert.strictEqual(backupSandbox.state.meta.recurring[0].note, '房租');
+assert.strictEqual(backupSandbox.state.meta.debts.length, 1);
+assert.strictEqual(backupSandbox.state.meta.debts[0].amount, 5000);
+assert.strictEqual(backupSandbox.state.meta.debts[0].payments[0].amount, 1000);
+assert.strictEqual(backupSandbox.state.meta.catBudgets.c_1, 20000);
+assert.strictEqual(backupSandbox.state.meta.templates.length, 1);
+assert.strictEqual(backupSandbox.state.meta.templates[0].amount, 2500);
+assert.strictEqual(backupSandbox.state.meta.customCats.expense.length, 1);
+assert.strictEqual(backupSandbox.state.meta.customCats.expense[0].name, '宠物');
+assert.strictEqual(backupSandbox.state.meta.savingsGoal.target, 800000);
+assert.strictEqual(backupSandbox.state.meta.savingsGoal.manualSaved, 10000);
+assert.deepStrictEqual(JSON.parse(JSON.stringify(backupSandbox.state.meta.members)), [
+  { id: 'me', name: '我', isMe: true }, { id: 'm_1', name: '小王', isMe: false }
+]);
+assert.strictEqual(backupSandbox.state.meta.settlements.length, 1);
+assert.strictEqual(backupSandbox.state.meta.settlements[0].amount, 500);
+assert.strictEqual(backupSandbox.state.meta.deletedRecords.length, 1);
+assert.strictEqual(backupSandbox.state.meta.deletedRecords[0].record.split.mode, 'equal');
+assert.strictEqual(backupSandbox.state.meta.deletedLedgers.length, 1);
+assert.strictEqual(backupSandbox.state.meta.deletedLedgers[0].ledger.meta.incomeGoal, 4200);
+assert.strictEqual(backupSandbox.state.meta.deletedLedgers[0].ledger.records.length, 1);
+assert.strictEqual(backupSandbox.state.meta.catRules.length, 1);
+assert.deepStrictEqual(JSON.parse(JSON.stringify(backupSandbox.state.meta.catRules[0].kw)), ['瑞幸', '星巴克']);
+assert.strictEqual(backupSandbox.state.meta.fxRates.USD, 7.2);
+assert.strictEqual(Object.keys(backupSandbox.state.meta.fxRates).length, 1);
+assert.strictEqual(backupSandbox.state.records.length, 2);
+assert.strictEqual(backupSandbox.state.records[0].id, 'rec_1');
+const importedSplitRec = backupSandbox.state.records.find(r => r.id === 'rec_2');
+assert.deepStrictEqual(JSON.parse(JSON.stringify(importedSplitRec.split)), { payer: 'me', participants: ['me', 'm_1'], mode: 'exact', exact: { me: 1000, m_1: 2000 } });
+assert.strictEqual(backupSandbox.saveCalls[0], true);
+assert(backupSandbox.toasts.some(function(t){ return t.includes('导入完成：新增 2 条'); }));
+
+// 2. 已有账本导入：raw 中有 incomeGoal/alerts 时覆盖；raw 中没有时不能把已有提醒重置为默认
+resetBackupState();
+backupSandbox.state.meta.incomeGoal = 5000;
+backupSandbox.state.meta.alerts = { budgetEnabled: true, recurringEnabled: true, dailyEnabled: true, dailyTime: '09:00' };
+backupSandbox.state.meta.homeModules = ['overview', 'category'];
+const existingBackupNoAlerts = {
+  ledgers: [{
+    id: 'l_daily', name: '日常账本', records: [],
+    meta: { homeModules: ['top5', 'budget'] }
+  }],
+  activeLedgerId: 'l_daily'
+};
+backupSandbox.mergeBackupObject(existingBackupNoAlerts);
+assert.strictEqual(backupSandbox.state.meta.incomeGoal, 5000);
+assert.strictEqual(backupSandbox.state.meta.alerts.dailyEnabled, true);
+assert.strictEqual(backupSandbox.state.meta.alerts.dailyTime, '09:00');
+assert.deepStrictEqual(JSON.parse(JSON.stringify(backupSandbox.state.meta.homeModules)), ['overview', 'category']);
+const existingBackupWithAlerts = {
+  ledgers: [{
+    id: 'l_daily', name: '日常账本', records: [],
+    meta: { incomeGoal: 8800, alerts: { dailyEnabled: false, dailyTime: '07:30' } }
+  }],
+  activeLedgerId: 'l_daily'
+};
+backupSandbox.mergeBackupObject(existingBackupWithAlerts);
+assert.strictEqual(backupSandbox.state.meta.incomeGoal, 8800);
+assert.strictEqual(backupSandbox.state.meta.alerts.dailyEnabled, false);
+assert.strictEqual(backupSandbox.state.meta.alerts.dailyTime, '07:30');
+
+// 3. 旧版无 ledgers 顶层备份：收入目标/alerts/元数据同样可恢复
+resetBackupState();
+backupSandbox.mergeBackupObject({
+  records: [{ id: 'old_1', type: 'income', amount: 100, cat: 'other', date: '2026-12-01' }],
+  incomeGoal: 6600,
+  alerts: { dailyEnabled: true, dailyTime: '06:30' },
+  meta: {
+    recurring: [{ id: 'rc_old', type: 'income', amount: '300', cat: 'other', freq: 'monthly', nextDate: '2027-02-01' }],
+    debts: [{ id: 'db_old', type: 'payable', person: '李四', amount: 800, date: '2026-12-01' }],
+    savingsGoal: { name: '旅行', target: 500000 },
+    catBudgets: { other: 10000 }
+  }
+});
+assert.strictEqual(backupSandbox.state.meta.incomeGoal, 6600);
+assert.strictEqual(backupSandbox.state.meta.alerts.dailyEnabled, true);
+assert.strictEqual(backupSandbox.state.meta.alerts.dailyTime, '06:30');
+assert.strictEqual(backupSandbox.state.records.length, 1);
+assert.strictEqual(backupSandbox.state.meta.recurring.length, 1);
+assert.strictEqual(backupSandbox.state.meta.recurring[0].amount, 300);
+assert.strictEqual(backupSandbox.state.meta.debts.length, 1);
+assert.strictEqual(backupSandbox.state.meta.savingsGoal.target, 500000);
+assert.strictEqual(backupSandbox.state.meta.catBudgets.other, 10000);
+
+// 4. 导入中途失败必须是原子的：第一个账本的改动也要回滚
+resetBackupState();
+backupSandbox.state.records.push({ id: 'keep_1', type: 'expense', amount: 100, cat: 'other', date: '2026-12-10', time: '12:00', note: '原有' });
+vm.runInContext('syncActiveLedgerSnapshot();', backupSandbox);
+const beforeAtomic = snapshotState();
+const tooMany = [];
+for (let i = 0; i < 50001; i++) tooMany.push({ id: 'r_' + i, type: 'expense', amount: 1, cat: 'other', date: '2026-12-01' });
+assert.throws(function(){
+  backupSandbox.mergeBackupObject({
+    ledgers: [
+      { id: 'l_new_atomic', name: '先导入的账本', records: [{ id: 'new_1', type: 'expense', amount: 200, cat: 'other', date: '2026-12-02' }], meta: { incomeGoal: 9999 } },
+      { id: 'l_bad_second', name: '超限账本', records: tooMany, meta: {} }
+    ],
+    activeLedgerId: 'l_new_atomic'
+  });
+}, /流水超过 50000 条/);
+assert.deepStrictEqual(snapshotState(), beforeAtomic);
+assert.strictEqual(backupSandbox.toasts.some(function(t){ return t.includes('导入完成'); }), false);
+
+// 5. 保存失败必须回滚，且不能提示成功
+resetBackupState();
+const beforeSaveFail = snapshotState();
+backupSandbox.failSave = true;
+assert.throws(function(){
+  backupSandbox.mergeBackupObject({
+    ledgers: [{ id: 'l_save_fail', name: '保存失败', records: [], meta: { incomeGoal: 12300 } }],
+    activeLedgerId: 'l_save_fail'
+  });
+}, /保存失败/);
+assert.deepStrictEqual(snapshotState(), beforeSaveFail);
+assert.strictEqual(backupSandbox.saveCalls.length, 1);
+assert.strictEqual(backupSandbox.saveCalls[0], true);
+assert.strictEqual(backupSandbox.toasts.some(function(t){ return t.includes('导入完成'); }), false);
+
+// 6. 账本数量超限时整体拒绝，不修改状态
+resetBackupState();
+const beforeTooManyLedgers = snapshotState();
+const ledgers51 = [];
+for (let i = 0; i < 51; i++) ledgers51.push({ id: 'l_' + i, name: '账本' + i, records: [], meta: {} });
+assert.throws(function(){ backupSandbox.mergeBackupObject({ ledgers: ledgers51 }); }, /账本数量过多/);
+assert.deepStrictEqual(snapshotState(), beforeTooManyLedgers);
+assert.strictEqual(backupSandbox.saveCalls.length, 0);
+
+// 6.1 多账本/AA 分账/分类/预算完整恢复：已有账本的预算、分类和预算配置必须由备份覆盖并保留 AA 分账
+resetBackupState();
+backupSandbox.state.budget = 100000;
+backupSandbox.state.records.push({ id: 'old_keep', type: 'expense', amount: 500, cat: 'other', date: '2026-12-01' });
+backupSandbox.state.meta.customCats = { expense: [{ id: 'c_existing', name: '旧分类', icon: '🍔', color: '#111111' }], income: [] };
+backupSandbox.state.meta.catBudgets = { food: 5000 };
+backupSandbox.state.meta.hiddenCats = { expense: [], income: [] };
+vm.runInContext('syncActiveLedgerSnapshot();', backupSandbox);
+const multiBackup = {
+  app: '栗子记账', version: 4, activeLedgerId: 'l_trip',
+  ledgers: [
+    {
+      id: 'l_daily', name: '旅行账本', icon: '✈️', template: 'travel', budget: 777700,
+      records: [
+        { id: 'old_keep', type: 'expense', amount: 800, cat: 'other', date: '2026-12-02' },
+        { id: 'rec_a', type: 'expense', amount: 12000, cat: 'c_trip', date: '2026-12-22', note: 'AA 门票', split: { payer: 'me', participants: ['me', 'm_a'], mode: 'exact', exact: { me: 5000, m_a: 7000 } } }
+      ],
+      meta: {
+        incomeGoal: 4321,
+        customCats: { expense: [
+          { id: 'c_existing', name: '新名字', icon: '🍕', color: '#222222' },
+          { id: 'c_trip', name: '门票', icon: '🎫', color: '#333333' }
+        ], income: [] },
+        hiddenCats: { expense: ['food'], income: [] },
+        catBudgets: { food: 9999, c_trip: 12345 },
+        members: [{ id: 'me', name: '我', isMe: true }, { id: 'm_a', name: '小A', isMe: false }],
+        settlements: [{ id: 's_a', from: 'm_a', to: 'me', amount: 300, date: '2026-12-20', note: 'AA 结算' }]
+      }
+    },
+    {
+      id: 'l_trip', name: '学习账本', icon: '🎓', template: 'campus', budget: 250000,
+      records: [
+        { id: 'rec_b', type: 'expense', amount: 3000, cat: 'c_school', date: '2026-12-23', note: 'AA 教材', split: { payer: 'm_b', participants: ['me', 'm_b'], mode: 'equal' } }
+      ],
+      meta: {
+        incomeGoal: 5000,
+        customCats: { expense: [{ id: 'c_school', name: '教材', icon: '📚', color: '#444444' }], income: [] },
+        hiddenCats: { expense: ['treat'], income: [] },
+        catBudgets: { c_school: 60000 },
+        members: [{ id: 'me', name: '我', isMe: true }, { id: 'm_b', name: '小B', isMe: false }],
+        settlements: [{ id: 's_b', from: 'm_b', to: 'me', amount: 400, date: '2026-12-21', note: 'AA 结算' }],
+        alerts: { dailyEnabled: false, dailyTime: '07:00' }
+      }
+    }
+  ]
+};
+const multiRes = backupSandbox.mergeBackupObject(multiBackup);
+assert.strictEqual(multiRes.updated, 1);
+assert.strictEqual(multiRes.added, 2);
+const ledgersById = {};
+backupSandbox.state.ledgers.forEach(l => { ledgersById[l.id] = l; });
+assert.deepStrictEqual(Object.keys(ledgersById).sort(), ['l_daily', 'l_trip']);
+const dailyLedger = ledgersById.l_daily;
+assert.strictEqual(dailyLedger.name, '旅行账本');
+assert.strictEqual(dailyLedger.icon, '✈️');
+assert.strictEqual(dailyLedger.template, 'travel');
+assert.strictEqual(dailyLedger.budget, 777700);
+assert.strictEqual(dailyLedger.records.length, 2);
+const dailyRecA = dailyLedger.records.find(r => r.id === 'rec_a');
+assert.deepStrictEqual(plain(dailyRecA.split), { payer: 'me', participants: ['me', 'm_a'], mode: 'exact', exact: { me: 5000, m_a: 7000 } });
+assert.strictEqual(dailyLedger.meta.customCats.expense.find(c => c.id === 'c_existing').name, '新名字');
+assert.strictEqual(dailyLedger.meta.customCats.expense.find(c => c.id === 'c_existing').color, '#222222');
+assert.ok(dailyLedger.meta.customCats.expense.some(c => c.id === 'c_trip' && c.name === '门票'));
+assert.ok(dailyLedger.meta.hiddenCats.expense.includes('food'));
+assert.strictEqual(dailyLedger.meta.catBudgets.food, 9999);
+assert.strictEqual(dailyLedger.meta.catBudgets.c_trip, 12345);
+assert.deepStrictEqual(plain(dailyLedger.meta.members), [{ id: 'me', name: '我', isMe: true }, { id: 'm_a', name: '小A', isMe: false }]);
+assert.strictEqual(dailyLedger.meta.settlements[0].amount, 300);
+const tripLedger = ledgersById.l_trip;
+assert.strictEqual(tripLedger.name, '学习账本');
+assert.strictEqual(tripLedger.icon, '🎓');
+assert.strictEqual(tripLedger.template, 'campus');
+assert.strictEqual(tripLedger.budget, 250000);
+assert.strictEqual(tripLedger.records.length, 1);
+assert.deepStrictEqual(plain(tripLedger.records[0].split), { payer: 'm_b', participants: ['me', 'm_b'], mode: 'equal' });
+assert.ok(tripLedger.meta.customCats.expense.some(c => c.id === 'c_school' && c.name === '教材'));
+assert.ok(tripLedger.meta.hiddenCats.expense.includes('treat'));
+assert.strictEqual(tripLedger.meta.catBudgets.c_school, 60000);
+assert.strictEqual(tripLedger.meta.incomeGoal, 5000);
+assert.strictEqual(tripLedger.meta.alerts.dailyTime, '07:00');
+assert.strictEqual(tripLedger.meta.settlements[0].amount, 400);
+assert.strictEqual(backupSandbox.state.activeLedgerId, 'l_trip');
+assert.strictEqual(backupSandbox.state.budget, 250000);
+assert.strictEqual(backupSandbox.state.records.length, 1);
+assert.strictEqual(backupSandbox.state.records[0].id, 'rec_b');
+assert.strictEqual(backupSandbox.state.meta.catBudgets.c_school, 60000);
+
+// 再次导入更新后的备份：同 id 的 AA 成员、结算、分类预算、账本预算按备份更新且不产生重复
+multiBackup.ledgers[1].name = '学习账本（新）';
+multiBackup.ledgers[1].budget = 260000;
+multiBackup.ledgers[1].meta.members[1].name = '小B改名';
+multiBackup.ledgers[1].meta.settlements[0].amount = 450;
+multiBackup.ledgers[1].meta.catBudgets.c_school = 65000;
+backupSandbox.mergeBackupObject(multiBackup);
+const tripLedger2 = backupSandbox.state.ledgers.find(l => l.id === 'l_trip');
+assert.strictEqual(tripLedger2.name, '学习账本（新）');
+assert.strictEqual(tripLedger2.budget, 260000);
+assert.strictEqual(tripLedger2.meta.members.length, 2);
+assert.strictEqual(tripLedger2.meta.members[1].name, '小B改名');
+assert.strictEqual(tripLedger2.meta.settlements.length, 1);
+assert.strictEqual(tripLedger2.meta.settlements[0].amount, 450);
+assert.strictEqual(tripLedger2.meta.catBudgets.c_school, 65000);
+assert.strictEqual(backupSandbox.state.budget, 260000);
+
+// 导出必须保留多账本、AA/分类/预算，同时不泄露本地 API Token 与 WebDAV 配置
+backupSandbox.state.meta.api = { enabled: true, port: 18765, token: 'secret-api-token' };
+backupSandbox.state.meta.webdav = { url: 'https://dav.example.com/x', user: 'u' };
+const exportedMulti = backupSandbox.buildBackupObject();
+assert.strictEqual(exportedMulti.version, 4);
+assert.strictEqual(exportedMulti.ledgers.length, 2);
+assert.strictEqual(exportedMulti.budget, 260000);
+assert.strictEqual(exportedMulti.activeLedgerId, 'l_trip');
+assert.strictEqual(exportedMulti.ledgers.find(l => l.id === 'l_trip').budget, 260000);
+assert.strictEqual(exportedMulti.ledgers.find(l => l.id === 'l_daily').meta.catBudgets.food, 9999);
+assert.ok(exportedMulti.ledgers.find(l => l.id === 'l_trip').meta.customCats.expense.some(c => c.id === 'c_school'));
+assert.strictEqual(exportedMulti.ledgers.find(l => l.id === 'l_daily').records.find(r => r.id === 'rec_a').split.mode, 'exact');
+assert.strictEqual(JSON.stringify(exportedMulti).includes('secret-api-token'), false);
+assert.strictEqual(JSON.stringify(exportedMulti).includes('dav.example.com'), false);
+
+// 导出文件重新导入后：多账本、AA 分账、分类与预算仍完整
+resetBackupState();
+backupSandbox.mergeBackupObject(JSON.parse(JSON.stringify(exportedMulti)));
+assert.strictEqual(backupSandbox.state.ledgers.length, 2);
+assert.strictEqual(backupSandbox.state.activeLedgerId, 'l_trip');
+assert.strictEqual(backupSandbox.state.budget, 260000);
+assert.strictEqual(backupSandbox.state.meta.catBudgets.c_school, 65000);
+assert.strictEqual(backupSandbox.state.meta.settlements[0].amount, 450);
+assert.strictEqual(backupSandbox.state.records[0].id, 'rec_b');
+const reimportDaily = backupSandbox.state.ledgers.find(l => l.id === 'l_daily');
+assert.strictEqual(reimportDaily.budget, 777700);
+assert.strictEqual(reimportDaily.meta.catBudgets.food, 9999);
+assert.strictEqual(reimportDaily.records.find(r => r.id === 'rec_a').split.exact.m_a, 7000);
+
+// 6.2 旧版单账本备份：已有预算/分类预算也要从备份恢复
+resetBackupState();
+backupSandbox.state.budget = 100000;
+backupSandbox.state.meta.catBudgets = { food: 5000 };
+vm.runInContext('syncActiveLedgerSnapshot();', backupSandbox);
+backupSandbox.mergeBackupObject({
+  records: [{ id: 'legacy_1', type: 'expense', amount: 800, cat: 'other', date: '2026-12-01' }],
+  budget: 88800,
+  customCats: { expense: [{ id: 'c_legacy', name: '旧分类恢复', icon: '🏷️', color: '#555555' }], income: [] },
+  meta: { catBudgets: { food: 7777, other: 6000 } }
+});
+assert.strictEqual(backupSandbox.state.budget, 88800);
+assert.strictEqual(backupSandbox.state.meta.catBudgets.food, 7777);
+assert.strictEqual(backupSandbox.state.meta.catBudgets.other, 6000);
+assert.ok(backupSandbox.state.meta.customCats.expense.some(c => c.id === 'c_legacy' && c.name === '旧分类恢复'));
+assert.strictEqual(backupSandbox.state.ledgers[0].budget, 88800);
+
+// 7. 保存失败回归测试：新增/编辑/删除在 save() 返回 false 时必须回滚，不能提示成功。
+const saveSandbox = {};
+vm.createContext(saveSandbox);
+vm.runInContext([
+  extractConst(appScript, 'own'),
+  extractConst(appScript, 'uid'),
+  extractConst(appScript, 'isPayId'),
+  'const PAY_MAP = { wechat:{}, alipay:{}, bankcard:{}, cash:{}, other:{} };',
+  extractFunction(appScript, 'parseTags'),
+  extractFunction(appScript, 'deepClone'),
+  extractFunction(appScript, 'refreshToolPageIfOpen'),
+  extractFunction(appScript, 'saveAdd'),
+  extractFunction(appScript, 'deleteRecord'),
+].join('\n'), saveSandbox);
+
+saveSandbox.saveCalls = [];
+saveSandbox.toasts = [];
+saveSandbox.closed = 0;
+saveSandbox.rendered = 0;
+saveSandbox.renderedAdd = 0;
+saveSandbox.renderedTool = 0;
+saveSandbox.failSave = false;
+saveSandbox.closeAddSheet = function(){ saveSandbox.closed++; saveSandbox.addState = null; };
+saveSandbox.renderAddSheet = function(){ saveSandbox.renderedAdd++; };
+saveSandbox.render = function(){ saveSandbox.rendered++; };
+saveSandbox.renderToolPage = function(){ saveSandbox.renderedTool++; };
+saveSandbox.$ = function(){ return null; };
+saveSandbox.toast = function(msg){ saveSandbox.toasts.push(String(msg)); };
+saveSandbox.save = function(opts){
+  saveSandbox.saveCalls.push(!!(opts && opts.silent));
+  return !saveSandbox.failSave;
+};
+saveSandbox.syncActiveLedgerSnapshot = function(){};
+saveSandbox.ymd = function(){ return '2026-12-28'; };
+saveSandbox.hm = function(){ return '12:00'; };
+saveSandbox.parseYmd = function(s){ const a = String(s).split('-').map(Number); return new Date(a[0], (a[1] || 1) - 1, a[2] || 1); };
+saveSandbox.sameCard = function(a, b){ return String(a || '').trim() === String(b || '').trim(); };
+saveSandbox.rememberCard = function(){};
+saveSandbox.recFingerprint = function(){ return 'fp'; };
+saveSandbox.findDuplicateRecord = function(){ return null; };
+saveSandbox.dupMatchLabel = function(){ return ''; };
+saveSandbox.confirm = function(){ return true; };
+saveSandbox.catExists = function(){ return true; };
+saveSandbox.aaBuildSplitForAdd = function(){ return null; };
+saveSandbox.ui = {};
+
+function resetSaveState() {
+  saveSandbox.state = {
+    activeLedgerId: 'l_daily',
+    records: [],
+    budget: 0,
+    meta: { cards: [], lastPay: 'wechat', lastPayAcct: '零钱', deletedRecords: [] },
+    ledgers: []
+  };
+  saveSandbox.addState = null;
+  saveSandbox.saveCalls = [];
+  saveSandbox.toasts = [];
+  saveSandbox.closed = 0;
+  saveSandbox.rendered = 0;
+  saveSandbox.renderedAdd = 0;
+  saveSandbox.renderedTool = 0;
+  saveSandbox.failSave = false;
+}
+
+// 7.1 新增记录保存失败：不落库、不关闭添加页、不提示成功
+resetSaveState();
+saveSandbox.failSave = true;
+saveSandbox.addState = { type: 'expense', amtStr: '12.5', date: '2026-12-28', time: '12:00', cat: 'food', note: '午饭', remark: '', pay: 'wechat', payAcct: '零钱' };
+saveSandbox.saveAdd();
+assert.strictEqual(saveSandbox.state.records.length, 0);
+assert(saveSandbox.addState, '保存失败后添加页应保持打开');
+assert.strictEqual(saveSandbox.closed, 0);
+assert(saveSandbox.toasts.some(function(t){ return t.includes('保存失败'); }));
+assert.strictEqual(saveSandbox.toasts.some(function(t){ return t.includes('已记一笔'); }), false);
+assert.deepStrictEqual(JSON.parse(JSON.stringify(saveSandbox.state.meta)), { cards: [], lastPay: 'wechat', lastPayAcct: '零钱', deletedRecords: [] });
+
+// 保存恢复后同一份表单可以正常提交
+saveSandbox.failSave = false;
+saveSandbox.saveAdd();
+assert.strictEqual(saveSandbox.state.records.length, 1);
+assert.strictEqual(saveSandbox.state.records[0].amount, 1250);
+assert.strictEqual(saveSandbox.state.records[0].note, '午饭');
+assert.strictEqual(saveSandbox.addState, null);
+assert(saveSandbox.toasts.some(function(t){ return t.includes('已记一笔'); }));
+assert.strictEqual(saveSandbox.saveCalls.every(function(silent){ return silent === true; }), true);
+
+// 7.2 编辑记录保存失败：原记录（含 AA 分账）、卡片与支付偏好原样恢复
+resetSaveState();
+saveSandbox.state.records.push({ id: 'e1', type: 'expense', amount: 100, cat: 'food', date: '2026-12-01', time: '12:00', note: '旧', pay: 'wechat', payAcct: '零钱', source: 'manual', split: { payer: 'me', participants: ['me', 'm_1'], mode: 'equal' } });
+saveSandbox.state.meta.cards = ['旧卡'];
+saveSandbox.failSave = true;
+saveSandbox.addState = { id: 'e1', type: 'expense', amtStr: '99.99', date: '2026-12-02', time: '13:00', cat: 'food', note: '新', remark: '变化', pay: 'alipay', payAcct: '余额' };
+saveSandbox.saveAdd();
+assert.deepStrictEqual(JSON.parse(JSON.stringify(saveSandbox.state.records[0])), { id: 'e1', type: 'expense', amount: 100, cat: 'food', date: '2026-12-01', time: '12:00', note: '旧', pay: 'wechat', payAcct: '零钱', source: 'manual', split: { payer: 'me', participants: ['me', 'm_1'], mode: 'equal' } });
+assert.deepStrictEqual(JSON.parse(JSON.stringify(saveSandbox.state.meta.cards)), ['旧卡']);
+assert.strictEqual(saveSandbox.state.meta.lastPay, 'wechat');
+assert.strictEqual(saveSandbox.state.meta.lastPayAcct, '零钱');
+assert(saveSandbox.addState, '保存失败后编辑页应保持打开');
+assert(saveSandbox.toasts.some(function(t){ return t.includes('保存失败'); }));
+assert.strictEqual(saveSandbox.toasts.some(function(t){ return t.includes('已更新'); }), false);
+
+// 7.3 删除记录保存失败：记录放回原位、回收站不变、不提示已移入
+resetSaveState();
+saveSandbox.state.records.push({ id: 'd1', type: 'expense', amount: 100, cat: 'food', date: '2026-12-01', time: '12:00', note: '保留', pay: 'wechat', payAcct: '零钱', source: 'manual' });
+saveSandbox.failSave = true;
+saveSandbox.deleteRecord('d1');
+assert.strictEqual(saveSandbox.state.records.length, 1);
+assert.strictEqual(saveSandbox.state.records[0].id, 'd1');
+assert.strictEqual(saveSandbox.state.meta.deletedRecords.length, 0);
+assert(saveSandbox.toasts.some(function(t){ return t.includes('删除失败'); }));
+assert.strictEqual(saveSandbox.toasts.some(function(t){ return t.includes('已移入回收站'); }), false);
+
+// 保存恢复后删除正常进入回收站
+saveSandbox.failSave = false;
+saveSandbox.deleteRecord('d1');
+assert.strictEqual(saveSandbox.state.records.length, 0);
+assert.strictEqual(saveSandbox.state.meta.deletedRecords.length, 1);
+assert.strictEqual(saveSandbox.state.meta.deletedRecords[0].record.id, 'd1');
+assert(saveSandbox.toasts.some(function(t){ return t.includes('已移入回收站'); }));
+
+// 8. 本地 API 运行时：非法日期拒绝、账单增删、保存失败回滚、批量请求不丢单/不重复 ID
+const apiRuntime = {};
+vm.createContext(apiRuntime);
+vm.runInContext([
+  extractConst(appScript, 'own'),
+  extractConst(appScript, 'isPayId'),
+  'const PAY_MAP = { wechat:{}, alipay:{}, bankcard:{}, cash:{}, other:{} };',
+  extractFunction(appScript, 'isValidImportDate'),
+  extractFunction(appScript, 'cleanImportText'),
+  extractFunction(appScript, 'parseTags'),
+  extractFunction(appScript, 'recordTags'),
+  extractFunction(appScript, 'deepClone'),
+  extractFunction(appScript, 'apiYuanToCents'),
+  extractFunction(appScript, 'apiParseQuery'),
+  extractFunction(appScript, 'apiIsValidMonth'),
+  extractFunction(appScript, 'apiRecordOut'),
+  extractFunction(appScript, 'apiRunTool'),
+  extractFunction(appScript, 'apiHandleRequest'),
+  extractFunction(appScript, 'recycleLedgerId'),
+  extractFunction(appScript, 'recycleRecordById')
+].join('\n'), apiRuntime);
+apiRuntime.catById = function(t, id){ return { id: id, name: id }; };
+apiRuntime.catExists = function(){ return true; };
+apiRuntime.guessCategory = function(){ return 'other'; };
+apiRuntime.ymd = function(d){ return '2026-12-28'; };
+apiRuntime.hm = function(){ return '12:00'; };
+apiRuntime.monthKeyOf = function(){ return '2026-12'; };
+apiRuntime.uidSeq = 0;
+apiRuntime.uid = function(){ return 'api_rec_' + (++apiRuntime.uidSeq); };
+apiRuntime.recFingerprint = function(){ return 'fp'; };
+apiRuntime.saveCalls = 0;
+apiRuntime.failSave = false;
+apiRuntime.savedJson = '';
+apiRuntime.renderCalls = 0;
+apiRuntime.save = function(opts){
+  apiRuntime.saveCalls++;
+  if (apiRuntime.failSave) return false;
+  apiRuntime.savedJson = JSON.stringify(apiRuntime.state);
+  return true;
+};
+apiRuntime.render = function(){ apiRuntime.renderCalls++; };
+function resetApiState() {
+  apiRuntime.state = { activeLedgerId: 'l_daily', records: [], budget: 0, meta: { cards: [], lastPay: 'wechat', lastPayAcct: '', deletedRecords: [] }, ledgers: [{ id: 'l_daily', name: '日常账本', icon: '🏠', template: 'daily', records: [], budget: 0, meta: {} }] };
+  apiRuntime.uidSeq = 0;
+  apiRuntime.saveCalls = 0;
+  apiRuntime.failSave = false;
+  apiRuntime.savedJson = '';
+  apiRuntime.renderCalls = 0;
+}
+function apiJsonReq(method, p, query, body) {
+  const res = apiRuntime.apiHandleRequest(method, p, query || '', body ? JSON.stringify(body) : '');
+  return JSON.parse(JSON.stringify(res));
+}
+
+// 8.1 非法日期/时间/月份必须直接拒绝，不能静默改成今天或本月
+resetApiState();
+let apiRes = apiJsonReq('POST', '/api/records', '', { amount: 12.5, date: '2026-02-30', note: '非法日期' });
+assert.strictEqual(apiRes.ok, false);
+assert.strictEqual(apiRes.error, 'invalid_date');
+assert.strictEqual(apiRuntime.state.records.length, 0);
+assert.strictEqual(apiRuntime.saveCalls, 0);
+apiRes = apiJsonReq('POST', '/api/records', '', { amount: 12.5, date: '2026-13-01' });
+assert.strictEqual(apiRes.ok, false);
+assert.strictEqual(apiRes.error, 'invalid_date');
+apiRes = apiJsonReq('POST', '/api/records', '', { amount: 12.5, date: '2024-02-29', time: '25:00' });
+assert.strictEqual(apiRes.ok, false);
+assert.strictEqual(apiRes.error, 'invalid_time');
+apiRes = apiJsonReq('GET', '/api/summary', 'month=2026-13');
+assert.strictEqual(apiRes.ok, false);
+assert.strictEqual(apiRes.error, 'invalid_month');
+apiRes = apiJsonReq('GET', '/api/records', 'month=2026-00');
+assert.strictEqual(apiRes.ok, false);
+assert.strictEqual(apiRes.error, 'invalid_month');
+apiRes = apiJsonReq('GET', '/api/compare', 'a=2026-13&b=2026-12');
+assert.strictEqual(apiRes.ok, false);
+assert.strictEqual(apiRes.error, 'invalid_month');
+assert.strictEqual(apiRuntime.state.records.length, 0);
+apiRes = apiJsonReq('POST', '/api/records', '', { amount: 12.5, date: '2024-02-29', note: '合法闰日' });
+assert.strictEqual(apiRes.ok, true);
+assert.strictEqual(apiRuntime.state.records.length, 1);
+assert.strictEqual(apiRuntime.state.records[0].date, '2024-02-29');
+
+// 8.2 API 新增/删除账单与保存失败回滚
+resetApiState();
+apiRes = apiJsonReq('POST', '/api/records', '', { amount: 10, date: '2026-12-01', note: '第一笔' });
+assert.strictEqual(apiRes.ok, true);
+const apiId1 = apiRes.data.id;
+apiRes = apiJsonReq('POST', '/api/records', '', { amount: 20.5, date: '2026-12-02', note: '第二笔' });
+assert.strictEqual(apiRes.ok, true);
+const apiId2 = apiRes.data.id;
+assert.notStrictEqual(apiId1, apiId2);
+assert.strictEqual(apiRuntime.state.records.length, 2);
+assert.strictEqual(apiRuntime.state.records[1].amount, 2050);
+
+apiRuntime.failSave = true;
+apiRes = apiJsonReq('POST', '/api/records', '', { amount: 30, date: '2026-12-03' });
+assert.strictEqual(apiRes.ok, false);
+assert.strictEqual(apiRes.error, 'save_failed');
+assert.strictEqual(apiRuntime.state.records.length, 2);
+apiRes = apiJsonReq('POST', '/api/records/delete', '', { id: apiId1 });
+assert.strictEqual(apiRes.ok, false);
+assert.strictEqual(apiRes.error, 'save_failed');
+assert.strictEqual(apiRuntime.state.records.length, 2);
+assert.strictEqual(apiRuntime.state.meta.deletedRecords.length, 0);
+
+apiRuntime.failSave = false;
+apiRes = apiJsonReq('POST', '/api/records/delete', '', { id: apiId1 });
+assert.strictEqual(apiRes.ok, true);
+assert.strictEqual(apiRes.data.movedToRecycleBin, true);
+assert.strictEqual(apiRuntime.state.records.length, 1);
+assert.strictEqual(apiRuntime.state.records[0].id, apiId2);
+assert.strictEqual(apiRuntime.state.meta.deletedRecords.length, 1);
+assert.strictEqual(apiRuntime.state.meta.deletedRecords[0].record.id, apiId1);
+apiRes = apiJsonReq('POST', '/api/records/delete', '', { id: apiId1 });
+assert.strictEqual(apiRes.ok, false);
+assert.strictEqual(apiRes.status, 404);
+assert.strictEqual(apiRes.error, 'not_found');
+
+apiRes = apiJsonReq('POST', '/api/budget', '', { amount: 500 });
+assert.strictEqual(apiRes.ok, true);
+assert.strictEqual(apiRuntime.state.budget, 50000);
+apiRuntime.failSave = true;
+apiRes = apiJsonReq('POST', '/api/budget', '', { amount: 800 });
+assert.strictEqual(apiRes.ok, false);
+assert.strictEqual(apiRes.error, 'save_failed');
+assert.strictEqual(apiRuntime.state.budget, 50000);
+
+// 8.3 API 批量突发请求 + 交叉删除：ID 全部唯一、记录与回收站不丢单
+resetApiState();
+const burstIds = [];
+for (let i = 0; i < 120; i++) {
+  apiRes = apiJsonReq('POST', '/api/records', '', { amount: i + 1, date: '2026-12-15', note: 'burst_' + i });
+  assert.strictEqual(apiRes.ok, true);
+  burstIds.push(apiRes.data.id);
+}
+assert.strictEqual(new Set(burstIds).size, 120);
+assert.strictEqual(apiRuntime.state.records.length, 120);
+assert.strictEqual(apiRuntime.saveCalls, 120);
+assert.strictEqual(JSON.parse(apiRuntime.savedJson).records.length, 120);
+let burstDeleted = 0;
+for (let i = 0; i < burstIds.length; i += 3) {
+  apiRes = apiJsonReq('POST', '/api/records/delete', '', { id: burstIds[i] });
+  assert.strictEqual(apiRes.ok, true);
+  burstDeleted++;
+}
+assert.strictEqual(apiRuntime.state.records.length, 120 - burstDeleted);
+assert.strictEqual(apiRuntime.state.meta.deletedRecords.length, burstDeleted);
+assert.strictEqual(new Set(apiRuntime.state.records.map(r => r.id)).size, 120 - burstDeleted);
+assert.strictEqual(JSON.parse(apiRuntime.savedJson).records.length, 120 - burstDeleted);
+assert.strictEqual(JSON.parse(apiRuntime.savedJson).meta.deletedRecords.length, burstDeleted);
+
+console.log('HTML data-loss regression checks passed');

@@ -1617,7 +1617,7 @@ else if (typeof exports === 'object')
 (function(){
 'use strict';
 
-const APP_VERSION = '1.11.0';
+const APP_VERSION = '1.11.1';
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 
 /* ---------------- 基础工具 ---------------- */
@@ -2048,21 +2048,26 @@ function loadState(){
   return { records: ledger.records, budget: ledger.budget, meta: ledger.meta, ledgers: [ledger], activeLedgerId: ledger.id };
 }
 let state = loadState();
-function save(){
+function save(opts){
   try {
     syncActiveLedgerSnapshot();
     localStorage.setItem(STORE_KEY, JSON.stringify({ version: 4, records: state.records, budget: state.budget, meta: state.meta, activeLedgerId: state.activeLedgerId, ledgers: state.ledgers }));
-    scheduleBudgetCheck();
   }
-  catch (e) { console.warn(e); toast('保存失败：浏览器存储空间不足'); }
+  catch (e) {
+    console.warn(e);
+    if (!opts || !opts.silent) toast('保存失败：设备存储空间不足，本次修改尚未保存', 4200);
+    return false;
+  }
+  try { scheduleBudgetCheck(); } catch (e) { console.warn(e); }
+  return true;
 }
 let toastTimer = null;
-function toast(msg){
+function toast(msg, duration){
   const el = $('#toast');
   el.textContent = msg;
   el.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), 1900);
+  toastTimer = setTimeout(() => el.classList.remove('show'), duration || 1900);
 }
 
 /* ---------------- 统计算法 ---------------- */
@@ -3631,12 +3636,39 @@ function pressKey(k){
   $('#addAmt').textContent = fmtAmtStr(addState.amtStr);
   if (addState.aaEnabled) aaRefreshAddPreview();
 }
+function refreshToolPageIfOpen(){
+  const tl = $('#toolLayer');
+  if (tl && tl.classList.contains('show')) renderToolPage();
+}
 function saveAdd(){
   if (!addState) return;
   const cents = Math.round(parseFloat(addState.amtStr || '0') * 100);
   if (!cents || cents <= 0 || !isFinite(cents)) { toast('请输入正确的金额'); return; }
+  if (cents > 9000000000000) { toast('金额太大'); return; }
   if (!addState.date) addState.date = ymd(new Date());
   const editing = !!addState.id;
+  const backupRec = editing ? deepClone(state.records.find(x => x.id === addState.id) || {}) : null;
+  const cardsBefore = Array.isArray(state.meta.cards) ? state.meta.cards.slice() : [];
+  const lastPayBefore = state.meta.lastPay;
+  const lastPayAcctBefore = state.meta.lastPayAcct;
+  let addedRec = null;
+  const rollback = function(){
+    if (!editing && addedRec) {
+      const i = state.records.indexOf(addedRec);
+      if (i >= 0) state.records.splice(i, 1);
+    }
+    if (editing && backupRec && Object.keys(backupRec).length) {
+      const r = state.records.find(x => x.id === addState.id);
+      if (r) { Object.keys(r).forEach(function(k){ delete r[k]; }); Object.assign(r, backupRec); }
+    }
+    state.meta.cards = cardsBefore;
+    state.meta.lastPay = lastPayBefore;
+    state.meta.lastPayAcct = lastPayAcctBefore;
+    try { syncActiveLedgerSnapshot(); } catch(e) {}
+    render();
+    if (addState) renderAddSheet();
+    toast('保存失败：设备存储空间不足，本次修改未保存', 4200);
+  };
   const isX = addState.type === 'transfer';
   const note = (addState.note || '').trim().slice(0, 40);
   const remark = (addState.remark || '').trim().slice(0, 80);
@@ -3666,12 +3698,14 @@ function saveAdd(){
         if (!confirm('⚠️ 疑似重复转账\n\n已经有一条相同的银行卡互转记录：\n' + dupMatchLabel(dupT) + '\n\n确定还要再记一笔吗？')) return;
       }
       state.records.push(rec);
+      addedRec = rec;
     }
     rememberCard(fromAcct); rememberCard(toAcct);
-    save();
+    if (!save({ silent: true })) { rollback(); return; }
     ui.billMonth = addState.date.slice(0, 7);
     closeAddSheet();
     render();
+    refreshToolPageIfOpen();
     toast(editing ? '已更新 ✓' : '已记转账 ✓');
     return;
   }
@@ -3679,6 +3713,11 @@ function saveAdd(){
   let payAcct = pay ? String(addState.payAcct || '').trim().slice(0, 24) : '';
   if (pay === 'cash' || pay === 'other') payAcct = '';
   const cat = catExists(addState.type, addState.cat) ? addState.cat : 'other';
+  let aaSplitPending = null;
+  if (addState.aaEnabled && addState.type === 'expense') {
+    aaSplitPending = aaBuildSplitForAdd();
+    if (!aaSplitPending) return;
+  }
   if (editing) {
     const r = state.records.find(x => x.id === addState.id);
     if (r) {
@@ -3686,10 +3725,7 @@ function saveAdd(){
       if (remark) r.remark = remark; else delete r.remark;
       if (tags.length) r.tags = tags; else delete r.tags;
       r.pay = pay; r.payAcct = payAcct; r.fromAcct = ''; r.toAcct = ''; delete r.extId2;
-      if (addState.aaEnabled && addState.type === 'expense') {
-        const aaSplit = aaBuildSplitForAdd(); if (!aaSplit) return;
-        r.split = aaSplit;
-      } else delete r.split;
+      if (aaSplitPending) r.split = aaSplitPending; else delete r.split;
       if (!r.extId || /^h:/.test(String(r.extId))) r.extId = recFingerprint(r);
     }
   } else {
@@ -3701,27 +3737,42 @@ function saveAdd(){
     if (dupM) {
       if (!confirm('⚠️ 疑似重复账单\n\n这笔和已有记录很像，可能是同一笔：\n' + dupMatchLabel(dupM) + '\n\n确定不是重复、还要再记一笔吗？')) return;
     }
-    if (addState.aaEnabled && addState.type === 'expense') {
-      const aaSplit = aaBuildSplitForAdd(); if (!aaSplit) return;
-      rec.split = aaSplit;
-    }
+    if (aaSplitPending) rec.split = aaSplitPending;
     state.records.push(rec);
+    addedRec = rec;
   }
   rememberCard(payAcct);
   state.meta.lastPay = pay; state.meta.lastPayAcct = payAcct;
-  save();
+  if (!save({ silent: true })) { rollback(); return; }
   ui.billMonth = addState.date.slice(0, 7);
   closeAddSheet();
   render();
+  refreshToolPageIfOpen();
   toast(editing ? '已更新 ✓' : '已记一笔 ✓');
 }
 function deleteRecord(id){
-  if (!state.records.some(function(r){ return r.id === id; })) return;
+  const idx = state.records.findIndex(r => r.id === id);
+  if (idx === -1) return;
   if (!confirm('确定把这条记录移入回收站吗？')) return;
-  if (!recycleRecordById(id)) return;
-  save();
+  const rec = state.records[idx];
+  const binBefore = Array.isArray(state.meta.deletedRecords) ? state.meta.deletedRecords.slice() : null;
+  const bin = state.meta.deletedRecords || (state.meta.deletedRecords = []);
+  bin.unshift({ id: rec.id, deletedAt: Date.now(), ledgerId: state.activeLedgerId, record: deepClone(rec) });
+  while (bin.length > 50) bin.pop();
+  state.records.splice(idx, 1);
+  if (!save({ silent: true })) {
+    state.records.splice(idx, 0, rec);
+    if (binBefore === null) delete state.meta.deletedRecords;
+    else state.meta.deletedRecords = binBefore;
+    try { syncActiveLedgerSnapshot(); } catch(e) {}
+    render();
+    refreshToolPageIfOpen();
+    toast('删除失败：设备存储空间不足，记录未移入回收站', 4200);
+    return;
+  }
   closeAddSheet();
   render();
+  refreshToolPageIfOpen();
   toast('已移入回收站，可在「回收站」恢复');
 }
 
@@ -7160,41 +7211,374 @@ const toolState = {
 
 function deepClone(v){ try { return JSON.parse(JSON.stringify(v)); } catch(e) { return v; } }
 
-function normalizeMetaObject(meta){
+function sanitizeCentsValue(v, minValue){
+  if (typeof v !== 'number' && typeof v !== 'string') return null;
+  if (typeof v === 'string' && !/^\s*-?\d+(?:\.\d+)?\s*$/.test(v)) return null;
+  const n = Number(v);
+  if (!Number.isFinite(n)) return null;
+  const c = Math.round(n);
+  if (!Number.isFinite(c) || c < minValue || c > 9000000000000) return null;
+  return c;
+}
+function sanitizeIncomeGoalValue(v){
+  if (typeof v !== 'number' && typeof v !== 'string') return null;
+  if (typeof v === 'string' && !/^\s*\d+(?:\.\d+)?\s*$/.test(v)) return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0 || n > 9000000000000) return null;
+  return Math.round(n);
+}
+function sanitizeAlertsObject(src){
+  const a = (src && typeof src === 'object' && !Array.isArray(src)) ? src : {};
+  return {
+    budgetEnabled: typeof a.budgetEnabled === 'boolean' ? a.budgetEnabled : true,
+    recurringEnabled: typeof a.recurringEnabled === 'boolean' ? a.recurringEnabled : true,
+    dailyEnabled: typeof a.dailyEnabled === 'boolean' ? a.dailyEnabled : false,
+    dailyTime: (typeof a.dailyTime === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(a.dailyTime)) ? a.dailyTime : '21:00'
+  };
+}
+function sanitizeRecurringRule(r){
+  if (!r || typeof r !== 'object' || Array.isArray(r)) return null;
+  const id = normImportId(r.id);
+  if (!id) return null;
+  if (r.type !== 'expense' && r.type !== 'income') return null;
+  const amount = sanitizeCentsValue(r.amount, 1);
+  if (amount === null) return null;
+  if (!isValidImportDate(r.nextDate)) return null;
+  const sd = parseYmd(r.nextDate);
+  const freq = (r.freq === 'weekly' || r.freq === 'yearly') ? r.freq : 'monthly';
+  let dayOfMonth = Number(r.dayOfMonth);
+  if (!Number.isInteger(dayOfMonth) || dayOfMonth < 1 || dayOfMonth > 31) dayOfMonth = sd.getDate();
+  let month = Number(r.month);
+  if (!Number.isInteger(month) || month < 1 || month > 12) month = sd.getMonth() + 1;
+  let cat = normImportId(r.cat);
+  if (!cat) cat = 'other';
+  const createdRaw = Number(r.createdAt);
+  const out = {
+    id: id, type: r.type, amount: amount, cat: cat,
+    note: cleanImportText(r.note, 40, true), remark: cleanImportText(r.remark, 80, false),
+    pay: isPayId(r.pay) ? r.pay : 'wechat', payAcct: cleanImportText(r.payAcct, 24, true),
+    freq: freq, dayOfMonth: dayOfMonth, month: month, nextDate: r.nextDate,
+    auto: r.auto === true, enabled: r.enabled !== false,
+    createdAt: (Number.isFinite(createdRaw) && createdRaw > 0 && createdRaw < 4102444800000) ? Math.round(createdRaw) : Date.now()
+  };
+  if (isValidImportDate(r.lastGeneratedDate)) out.lastGeneratedDate = r.lastGeneratedDate;
+  return out;
+}
+function sanitizeDebtPayment(p){
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
+  const id = normImportId(p.id);
+  const amount = sanitizeCentsValue(p.amount, 1);
+  if (!id || amount === null || !isValidImportDate(p.date)) return null;
+  const createdRaw = Number(p.createdAt);
+  return {
+    id: id, amount: amount, date: p.date, note: cleanImportText(p.note, 40, true),
+    createdAt: (Number.isFinite(createdRaw) && createdRaw > 0 && createdRaw < 4102444800000) ? Math.round(createdRaw) : Date.now()
+  };
+}
+function sanitizeDebt(d){
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return null;
+  const id = normImportId(d.id);
+  const amount = sanitizeCentsValue(d.amount, 1);
+  if (!id || amount === null || !isValidImportDate(d.date)) return null;
+  if (d.type !== 'payable' && d.type !== 'receivable') return null;
+  const payments = [];
+  if (Array.isArray(d.payments)) {
+    const seen = {};
+    for (let i = 0; i < d.payments.length && payments.length < 500; i++) {
+      const pay = sanitizeDebtPayment(d.payments[i]);
+      if (pay && !seen[pay.id]) { seen[pay.id] = 1; payments.push(pay); }
+    }
+  }
+  const createdRaw = Number(d.createdAt);
+  return {
+    id: id, type: d.type, person: cleanImportText(d.person, 20, true) || '未填写', amount: amount,
+    date: d.date, dueDate: isValidImportDate(d.dueDate) ? d.dueDate : '',
+    note: cleanImportText(d.note, 40, true), payments: payments,
+    createdAt: (Number.isFinite(createdRaw) && createdRaw > 0 && createdRaw < 4102444800000) ? Math.round(createdRaw) : Date.now()
+  };
+}
+function sanitizeSavingsGoal(g){
+  if (!g || typeof g !== 'object' || Array.isArray(g)) return null;
+  const target = sanitizeCentsValue(g.target, 1);
+  if (target === null) return null;
+  let manualSaved = null;
+  if (g.manualSaved !== null && g.manualSaved !== undefined && g.manualSaved !== '') {
+    manualSaved = sanitizeCentsValue(g.manualSaved, 0);
+    if (manualSaved === null) return null;
+  }
+  const updatedRaw = Number(g.updatedAt);
+  return {
+    name: cleanImportText(g.name, 20, true) || '储蓄目标', target: target, manualSaved: manualSaved,
+    targetDate: isValidImportDate(g.targetDate) ? g.targetDate : '',
+    updatedAt: (Number.isFinite(updatedRaw) && updatedRaw > 0 && updatedRaw < 4102444800000) ? Math.round(updatedRaw) : Date.now()
+  };
+}
+function sanitizeCatBudgets(src){
+  const out = {};
+  if (!src || typeof src !== 'object' || Array.isArray(src)) return out;
+  const keys = Object.keys(src);
+  let count = 0;
+  for (let i = 0; i < keys.length && count < 200; i++) {
+    const k = normImportId(keys[i]);
+    if (!k || own(out, k)) continue;
+    const v = sanitizeCentsValue(src[keys[i]], 1);
+    if (v !== null) { out[k] = v; count++; }
+  }
+  return out;
+}
+function sanitizeTemplate(t){
+  if (!t || typeof t !== 'object' || Array.isArray(t)) return null;
+  const id = normImportId(t.id);
+  const name = typeof t.name === 'string' ? cleanImportText(t.name, 12, true) : '';
+  if (!id || !name) return null;
+  const amount = sanitizeCentsValue(t.amount, 1);
+  if (amount === null) return null;
+  const type = t.type === 'income' ? 'income' : 'expense';
+  const cat = normImportId(t.cat) || 'other';
+  const createdRaw = Number(t.createdAt);
+  return {
+    id: id, name: name, type: type, amount: amount, cat: cat,
+    note: cleanImportText(t.note, 40, true), remark: cleanImportText(t.remark, 80, false),
+    pay: isPayId(t.pay) ? t.pay : 'wechat', payAcct: cleanImportText(t.payAcct, 24, true),
+    tags: parseTags((Array.isArray(t.tags) ? t.tags.join(',') : t.tags) || ''),
+    createdAt: (Number.isFinite(createdRaw) && createdRaw > 0 && createdRaw < 4102444800000) ? Math.round(createdRaw) : Date.now()
+  };
+}
+function sanitizeCardsList(src){
+  const out = [], seen = {};
+  if (Array.isArray(src)) src.forEach(function(c){
+    if (out.length >= 100) return;
+    const v = cleanImportText(c, 24, true);
+    if (v && !seen[v]) { seen[v] = 1; out.push(v); }
+  });
+  return out;
+}
+function sanitizeMembersValue(src){
+  const out = [], seenId = {}, seenName = {};
+  if (Array.isArray(src)) {
+    for (let i = 0; i < src.length && out.length < 100; i++) {
+      const m = src[i];
+      if (!m || typeof m !== 'object' || Array.isArray(m)) continue;
+      const id = normImportId(m.id);
+      const name = cleanImportText(m.name, 10, true);
+      if (!id || !name || seenId[id] || seenName[name]) continue;
+      seenId[id] = 1; seenName[name] = 1;
+      out.push({ id: id, name: name, isMe: m.isMe === true });
+    }
+  }
+  if (!out.length) return [{ id: 'me', name: '我', isMe: true }];
+  let hasMe = false;
+  out.forEach(function(m){
+    if (!m.isMe) return;
+    if (hasMe) m.isMe = false;
+    else hasMe = true;
+  });
+  if (!hasMe) {
+    const me = out.find(function(m){ return m.id === 'me'; });
+    if (me) me.isMe = true;
+    else out.unshift({ id: 'me', name: '我', isMe: true });
+  }
+  return out;
+}
+function sanitizeSettlementItem(s){
+  if (!s || typeof s !== 'object' || Array.isArray(s)) return null;
+  const id = normImportId(s.id);
+  const from = normImportId(s.from);
+  const to = normImportId(s.to);
+  const amount = sanitizeCentsValue(s.amount, 1);
+  if (!id || !from || !to || from === to || amount === null) return null;
+  return { id: id, from: from, to: to, amount: amount, date: isValidImportDate(s.date) ? s.date : '', note: cleanImportText(s.note, 40, true) };
+}
+function sanitizeSettlementsValue(src){
+  const out = [], seen = {};
+  if (Array.isArray(src)) {
+    for (let i = 0; i < src.length && out.length < 2000; i++) {
+      const item = sanitizeSettlementItem(src[i]);
+      if (item && !seen[item.id]) { seen[item.id] = 1; out.push(item); }
+    }
+  }
+  return out;
+}
+function sanitizeRecordSplit(sp){
+  if (!sp || typeof sp !== 'object' || Array.isArray(sp)) return null;
+  const payer = normImportId(sp.payer) || 'me';
+  const participants = [];
+  if (Array.isArray(sp.participants)) sp.participants.forEach(function(rawId){
+    if (participants.length >= 50) return;
+    const id = normImportId(rawId);
+    if (id && participants.indexOf(id) === -1) participants.push(id);
+  });
+  if (!participants.length) return null;
+  const mode = sp.mode === 'exact' ? 'exact' : 'equal';
+  const out = { payer: payer, participants: participants, mode: mode };
+  if (mode === 'exact') {
+    const exact = {};
+    if (sp.exact && typeof sp.exact === 'object' && !Array.isArray(sp.exact)) {
+      participants.forEach(function(id){
+        if (!own(sp.exact, id)) return;
+        const v = sanitizeCentsValue(sp.exact[id], 0);
+        if (v !== null) exact[id] = v;
+      });
+    }
+    out.exact = exact;
+  }
+  return out;
+}
+function sanitizeDeletedRecordItem(x){
+  if (!x || typeof x !== 'object' || Array.isArray(x)) return null;
+  const rec = sanitizeImportedRecord(x.record);
+  if (!rec) return null;
+  const id = normImportId(x.id) || rec.id;
+  const delAt = Number(x.deletedAt);
+  return {
+    id: id,
+    deletedAt: (Number.isFinite(delAt) && delAt > 0 && delAt < 4102444800000000) ? Math.round(delAt) : Date.now(),
+    ledgerId: normImportId(x.ledgerId) || '',
+    record: rec
+  };
+}
+function sanitizeDeletedRecordsValue(src){
+  const out = [], seen = {};
+  if (Array.isArray(src)) {
+    for (let i = 0; i < src.length && out.length < 2000; i++) {
+      const item = sanitizeDeletedRecordItem(src[i]);
+      if (item && !seen[item.id]) { seen[item.id] = 1; out.push(item); }
+    }
+  }
+  return out;
+}
+function sanitizeDeletedLedgerItem(x, depth){
+  if (!x || typeof x !== 'object' || Array.isArray(x)) return null;
+  const src = x.ledger;
+  if (!src || typeof src !== 'object' || Array.isArray(src)) return null;
+  const id = normImportId(x.id) || normImportId(src.id);
+  if (!id) return null;
+  const rawRecords = Array.isArray(src.records) ? src.records : [];
+  const records = [];
+  for (let i = 0; i < rawRecords.length && i < 50000; i++) {
+    const rec = sanitizeImportedRecord(rawRecords[i]);
+    if (rec) records.push(rec);
+  }
+  const metaIn = (src.meta && typeof src.meta === 'object' && !Array.isArray(src.meta)) ? deepClone(src.meta) : {};
+  const meta = normalizeMetaObject(metaIn, (typeof depth === 'number' ? depth + 1 : 1));
+  meta.api = { enabled: false, port: 18765, token: '' };
+  const budgetRaw = Number(src.budget);
+  const budget = (Number.isFinite(budgetRaw) && budgetRaw >= 0 && budgetRaw <= 9000000000000) ? Math.round(budgetRaw) : 0;
+  const delAt = Number(x.deletedAt);
+  return {
+    id: id,
+    deletedAt: (Number.isFinite(delAt) && delAt > 0 && delAt < 4102444800000000) ? Math.round(delAt) : Date.now(),
+    ledger: {
+      id: id,
+      name: cleanImportText(src.name, 12, true) || '恢复账本',
+      icon: cleanImportText(src.icon, 4, true) || '🏠',
+      template: cleanImportText(src.template, 20, true) || 'daily',
+      records: records,
+      budget: budget,
+      meta: meta
+    }
+  };
+}
+function sanitizeDeletedLedgersValue(src, depth){
+  const current = (typeof depth === 'number' && depth > 0) ? depth : 0;
+  if (current >= 4) return [];
+  const out = [], seen = {};
+  if (Array.isArray(src)) {
+    for (let i = 0; i < src.length && out.length < 100; i++) {
+      const item = sanitizeDeletedLedgerItem(src[i], current);
+      if (item && !seen[item.id]) { seen[item.id] = 1; out.push(item); }
+    }
+  }
+  return out;
+}
+function sanitizeCatRuleItem(r){
+  if (!r || typeof r !== 'object' || Array.isArray(r)) return null;
+  const id = normImportId(r.id);
+  const cat = normImportId(r.cat);
+  if (!id || !cat) return null;
+  const type = r.type === 'income' ? 'income' : 'expense';
+  const rawKw = Array.isArray(r.kw) ? r.kw : (typeof r.kw === 'string' ? r.kw.split(/[，,、;；\s]+/) : []);
+  const kw = [], seen = {};
+  rawKw.forEach(function(x){
+    if (kw.length >= 12) return;
+    const k = cleanImportText(x, 12, true);
+    if (k && !seen[k]) { seen[k] = 1; kw.push(k); }
+  });
+  if (!kw.length) return null;
+  return { id: id, type: type, kw: kw, cat: cat };
+}
+function sanitizeCatRulesValue(src){
+  const out = [], seen = {};
+  if (Array.isArray(src)) {
+    for (let i = 0; i < src.length && out.length < 500; i++) {
+      const item = sanitizeCatRuleItem(src[i]);
+      if (item && !seen[item.id]) { seen[item.id] = 1; out.push(item); }
+    }
+  }
+  return out;
+}
+function sanitizeFxRatesValue(src){
+  const out = {};
+  if (!src || typeof src !== 'object' || Array.isArray(src)) return out;
+  const keys = Object.keys(src);
+  let count = 0;
+  for (let i = 0; i < keys.length && count < 200; i++) {
+    const code = String(keys[i] || '').trim().toUpperCase();
+    if (code.length < 2 || code.length > 6 || !/^[A-Z]+$/.test(code) || own(out, code)) continue;
+    const rate = Number(src[keys[i]]);
+    if (!Number.isFinite(rate) || rate <= 0 || rate > 1000000) continue;
+    out[code] = Math.round(rate * 1000000) / 1000000;
+    count++;
+  }
+  return out;
+}
+function normalizeMetaObject(meta, _depth){
   if (!meta || typeof meta !== 'object' || Array.isArray(meta)) meta = {};
-  if (!Array.isArray(meta.cards)) meta.cards = [];
-  if (!meta.customCats || typeof meta.customCats !== 'object') meta.customCats = {};
+  const depth = (typeof _depth === 'number' && _depth > 0) ? _depth : 0;
+  meta.cards = sanitizeCardsList(meta.cards);
+  if (!meta.customCats || typeof meta.customCats !== 'object' || Array.isArray(meta.customCats)) meta.customCats = {};
   ['expense', 'income'].forEach(function(tp){
     if (!Array.isArray(meta.customCats[tp])) meta.customCats[tp] = [];
   });
-  if (!meta.hiddenCats || typeof meta.hiddenCats !== 'object') meta.hiddenCats = {};
+  if (!meta.hiddenCats || typeof meta.hiddenCats !== 'object' || Array.isArray(meta.hiddenCats)) meta.hiddenCats = {};
   ['expense', 'income'].forEach(function(tp){
     if (!Array.isArray(meta.hiddenCats[tp])) meta.hiddenCats[tp] = [];
   });
-  if (typeof meta.incomeGoal !== 'number' || !isFinite(meta.incomeGoal) || meta.incomeGoal < 0) meta.incomeGoal = 0;
-  if (!Array.isArray(meta.recurring)) meta.recurring = [];
-  if (!Array.isArray(meta.debts)) meta.debts = [];
-  if (!Array.isArray(meta.templates)) meta.templates = [];
-  if (!Array.isArray(meta.members)) meta.members = [{ id: 'me', name: '我', isMe: true }];
-  else if (!meta.members.some(function(m){ return m && m.isMe; })) meta.members.unshift({ id: 'me', name: '我', isMe: true });
-  if (!Array.isArray(meta.settlements)) meta.settlements = [];
-  if (!Array.isArray(meta.deletedLedgers)) meta.deletedLedgers = [];
-  if (!Array.isArray(meta.deletedRecords)) meta.deletedRecords = [];
-  if (!Array.isArray(meta.catRules)) meta.catRules = [];
-  if (!meta.fxRates || typeof meta.fxRates !== 'object' || Array.isArray(meta.fxRates)) meta.fxRates = {};
+  const incomeGoal = sanitizeIncomeGoalValue(meta.incomeGoal);
+  meta.incomeGoal = incomeGoal === null ? 0 : incomeGoal;
+  const recSeen = {};
+  meta.recurring = (Array.isArray(meta.recurring) ? meta.recurring : []).map(sanitizeRecurringRule).filter(function(r){
+    if (!r || recSeen[r.id]) return false;
+    recSeen[r.id] = 1;
+    return true;
+  }).slice(0, 1000);
+  const debtSeen = {};
+  meta.debts = (Array.isArray(meta.debts) ? meta.debts : []).map(sanitizeDebt).filter(function(d){
+    if (!d || debtSeen[d.id]) return false;
+    debtSeen[d.id] = 1;
+    return true;
+  }).slice(0, 1000);
+  const tplSeen = {};
+  meta.templates = (Array.isArray(meta.templates) ? meta.templates : []).map(sanitizeTemplate).filter(function(t){
+    if (!t || tplSeen[t.id]) return false;
+    tplSeen[t.id] = 1;
+    return true;
+  }).slice(0, 1000);
+  meta.members = sanitizeMembersValue(meta.members);
+  meta.settlements = sanitizeSettlementsValue(meta.settlements);
+  meta.deletedLedgers = sanitizeDeletedLedgersValue(meta.deletedLedgers, depth);
+  meta.deletedRecords = sanitizeDeletedRecordsValue(meta.deletedRecords);
+  meta.catRules = sanitizeCatRulesValue(meta.catRules);
+  meta.fxRates = sanitizeFxRatesValue(meta.fxRates);
   if (!meta.api || typeof meta.api !== 'object' || Array.isArray(meta.api)) meta.api = {};
   if (typeof meta.api.enabled !== 'boolean') meta.api.enabled = false;
   if (!(meta.api.port >= 1024 && meta.api.port <= 65535)) meta.api.port = 18765;
   if (typeof meta.api.token !== 'string') meta.api.token = '';
-  if (!meta.catBudgets || typeof meta.catBudgets !== 'object' || Array.isArray(meta.catBudgets)) meta.catBudgets = {};
-  if (!meta.alerts || typeof meta.alerts !== 'object') meta.alerts = {};
-  if (typeof meta.alerts.budgetEnabled !== 'boolean') meta.alerts.budgetEnabled = true;
-  if (typeof meta.alerts.recurringEnabled !== 'boolean') meta.alerts.recurringEnabled = true;
-  if (typeof meta.alerts.dailyEnabled !== 'boolean') meta.alerts.dailyEnabled = false;
-  if (typeof meta.alerts.dailyTime !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(meta.alerts.dailyTime)) meta.alerts.dailyTime = '21:00';
-  if (!meta.savingsGoal || typeof meta.savingsGoal !== 'object') meta.savingsGoal = null;
+  meta.catBudgets = sanitizeCatBudgets(meta.catBudgets);
+  meta.alerts = sanitizeAlertsObject(meta.alerts);
+  meta.savingsGoal = sanitizeSavingsGoal(meta.savingsGoal);
   if (!meta.alertState || typeof meta.alertState !== 'object' || Array.isArray(meta.alertState)) meta.alertState = {};
-  if (!meta.webdav || typeof meta.webdav !== 'object') meta.webdav = { url: '', user: '' };
+  if (!meta.webdav || typeof meta.webdav !== 'object' || Array.isArray(meta.webdav)) meta.webdav = { url: '', user: '' };
   if (typeof meta.webdav.url !== 'string') meta.webdav.url = '';
   if (typeof meta.webdav.user !== 'string') meta.webdav.user = '';
   if (!Array.isArray(meta.homeModules)) {
@@ -7203,7 +7587,7 @@ function normalizeMetaObject(meta){
     const seen = {};
     meta.homeModules = meta.homeModules.filter(function(id){
       if (!id || seen[id] || !HOME_MODULES.some(function(m){ return m.id === id; })) return false;
-      seen[id] = true;
+      seen[id] = 1;
       return true;
     });
   }
@@ -7217,7 +7601,6 @@ function normalizeMetaObject(meta){
   }
   return meta;
 }
-
 function newLedgerObject(id, name, icon, template, records, budget, meta){
   const m = normalizeMetaObject(meta || {});
   return {
@@ -8156,13 +8539,16 @@ async function decryptPendingBackup(){
   const pw = String(($('#backupImportPw') || {}).value || '');
   if (!pendingEncryptedBackup) return;
   if (!pw) { toast('请输入备份密码'); return; }
+  let d;
   try {
     const plain = await decryptBackupText(pendingEncryptedBackup, pw);
-    const d = JSON.parse(plain);
-    pendingEncryptedBackup = '';
+    d = JSON.parse(plain);
+  } catch(e) { toast('解密失败：密码错误或文件损坏'); return; }
+  try {
     mergeBackupObject(d);
+    pendingEncryptedBackup = '';
     closeToolPage();
-  } catch(e) { toast('解密失败：密码错误或文件损坏'); }
+  } catch(e) { toast('导入失败：' + (e && e.message ? e.message : '数据格式不正确')); }
 }
 async function webdavUpload(){
   saveWebdavConfigFromForm();
@@ -8254,19 +8640,23 @@ function sanitizeImportedRecord(raw){
   const tags = parseTags((Array.isArray(raw.tags) ? raw.tags.join(',') : raw.tags) || '');
   if (tags.length) rec.tags = tags;
   if (isX) { rec.fromAcct = cleanImportText(raw.fromAcct, 24, true); rec.toAcct = cleanImportText(raw.toAcct, 24, true); }
+  if (type === 'expense') { const split = sanitizeRecordSplit(raw.split); if (split) rec.split = split; }
   return rec;
 }
 function mergeRecordsArray(arr, rawList){
   let added = 0, updated = 0;
   if (!Array.isArray(rawList)) return { added: added, updated: updated };
-  if (rawList.length > 50000) throw new Error('too many records');
+  if (rawList.length > 50000) throw new Error('单个账本的流水超过 50000 条');
   const idxMap = new Map();
   arr.forEach(function(r, i){ if (r && typeof r.id === 'string') idxMap.set(r.id, i); });
   rawList.forEach(function(raw){
     const rec = sanitizeImportedRecord(raw);
     if (!rec) return;
     if (idxMap.has(rec.id)) { arr[idxMap.get(rec.id)] = rec; updated++; }
-    else { idxMap.set(rec.id, arr.length); arr.push(rec); added++; }
+    else {
+      if (arr.length >= 50000) throw new Error('账本流水超过 50000 条');
+      idxMap.set(rec.id, arr.length); arr.push(rec); added++;
+    }
   });
   return { added: added, updated: updated };
 }
@@ -8280,7 +8670,6 @@ function mergeCustomCatsInto(meta, src){
       const id = normImportId(c.id);
       const name = cleanImportText(c.name, 8, true);
       if (!id || !name) return;
-      if (cur.some(function(x){ return x.id === id || x.name === name; })) return;
       const rawIcon = cleanImportText(c.icon || '🏷️', 8, true);
       const item = {
         id: id, name: name,
@@ -8291,136 +8680,211 @@ function mergeCustomCatsInto(meta, src){
       if (/^data:image\/svg\+xml(?:;charset=utf-8)?,/i.test(isvg) && isvg.length <= 20000) {
         let decoded = '';
         try { decoded = decodeURIComponent(isvg.split(',').slice(1).join(',')); } catch(e) { decoded = ''; }
-        if (decoded && !/<script|onload\s*=|javascript:/i.test(decoded)) item.iconSvg = isvg;
+        if (decoded && !/<script|onload|javascript:/i.test(decoded)) item.iconSvg = isvg;
       }
+      const sameId = cur.findIndex(function(x){ return x && x.id === id; });
+      if (sameId >= 0) { cur[sameId] = item; return; }
+      if (cur.length >= 200) return;
+      if (cur.some(function(x){ return x && x.name === name; })) return;
       cur.push(item);
     });
   });
 }
-function mergeMetaInto(meta, src){
-  if (!src || typeof src !== 'object') return;
+function mergeMetaInto(meta, src, opts){
+  if (!src || typeof src !== 'object' || Array.isArray(src)) return;
   normalizeMetaObject(meta);
+  const raw = (opts && opts.raw && typeof opts.raw === 'object' && !Array.isArray(opts.raw)) ? opts.raw : null;
+  const isNew = !!(opts && opts.isNew);
   if (src.customCats) mergeCustomCatsInto(meta, src.customCats);
-  if (src.hiddenCats && typeof src.hiddenCats === 'object') {
+  if (src.hiddenCats && typeof src.hiddenCats === 'object' && !Array.isArray(src.hiddenCats)) {
     ['expense', 'income'].forEach(function(tp){
       const list = Array.isArray(src.hiddenCats[tp]) ? src.hiddenCats[tp] : [];
       const cur = meta.hiddenCats[tp];
       list.forEach(function(rawId){
+        if (cur.length >= 200) return;
         const id = normImportId(rawId);
         if (id && cur.indexOf(id) === -1) cur.push(id);
       });
     });
   }
-  if (Array.isArray(src.cards)) src.cards.forEach(function(c){
-    if (typeof c !== 'string') return;
-    const v = cleanImportText(c, 24, true);
-    if (v && meta.cards.indexOf(v) === -1) meta.cards.push(v);
+  sanitizeCardsList(src.cards).forEach(function(v){
+    if (meta.cards.length >= 100) return;
+    if (meta.cards.indexOf(v) === -1) meta.cards.push(v);
   });
-  if (Array.isArray(src.recurring)) src.recurring.forEach(function(r){
-    if (!r || typeof r !== 'object' || !r.id || !(r.amount > 0) || !isValidImportDate(r.nextDate)) return;
-    if (meta.recurring.some(function(x){ return x.id === r.id; })) return;
-    meta.recurring.push(r);
+  if (Array.isArray(src.recurring)) {
+    for (let i = 0; i < src.recurring.length && meta.recurring.length < 1000; i++) {
+      const r = sanitizeRecurringRule(src.recurring[i]);
+      if (r && !meta.recurring.some(function(x){ return x.id === r.id; })) meta.recurring.push(r);
+    }
+  }
+  if (Array.isArray(src.members)) {
+    for (let i = 0; i < src.members.length; i++) {
+      const m = src.members[i];
+      if (!m || typeof m !== 'object' || Array.isArray(m)) continue;
+      const id = normImportId(m.id);
+      const name = cleanImportText(m.name, 10, true);
+      if (!id || !name) continue;
+      const same = meta.members.find(function(x){ return x && x.id === id; });
+      if (same) {
+        if (!meta.members.some(function(x){ return x !== same && x.name === name; })) same.name = name;
+        if (m.isMe === true && !meta.members.some(function(x){ return x !== same && x.isMe; })) same.isMe = true;
+        continue;
+      }
+      if (meta.members.length >= 100 || meta.members.some(function(x){ return x.name === name; })) continue;
+      const alreadyMe = meta.members.some(function(x){ return x.isMe; });
+      meta.members.push({ id: id, name: name, isMe: m.isMe === true && !alreadyMe });
+    }
+  }
+  if (Array.isArray(src.settlements)) {
+    for (let i = 0; i < src.settlements.length && meta.settlements.length < 2000; i++) {
+      const s = sanitizeSettlementItem(src.settlements[i]);
+      if (!s) continue;
+      const same = meta.settlements.findIndex(function(x){ return x && x.id === s.id; });
+      if (same >= 0) meta.settlements[same] = s; else meta.settlements.push(s);
+    }
+  }
+  if (Array.isArray(src.deletedLedgers)) {
+    for (let i = 0; i < src.deletedLedgers.length && meta.deletedLedgers.length < 100; i++) {
+      const item = sanitizeDeletedLedgerItem(src.deletedLedgers[i], 0);
+      if (item && !meta.deletedLedgers.some(function(x){ return x.id === item.id; })) meta.deletedLedgers.push(item);
+    }
+  }
+  if (Array.isArray(src.deletedRecords)) {
+    for (let i = 0; i < src.deletedRecords.length && meta.deletedRecords.length < 2000; i++) {
+      const item = sanitizeDeletedRecordItem(src.deletedRecords[i]);
+      if (item && !meta.deletedRecords.some(function(x){ return x.id === item.id; })) meta.deletedRecords.push(item);
+    }
+  }
+  if (Array.isArray(src.catRules)) {
+    for (let i = 0; i < src.catRules.length && meta.catRules.length < 500; i++) {
+      const rule = sanitizeCatRuleItem(src.catRules[i]);
+      if (rule && !meta.catRules.some(function(x){ return x.id === rule.id; })) meta.catRules.push(rule);
+    }
+  }
+  const fx = sanitizeFxRatesValue(src.fxRates);
+  Object.keys(fx).forEach(function(k){
+    if (Object.keys(meta.fxRates).length >= 200) return;
+    if (!(meta.fxRates[k] > 0)) meta.fxRates[k] = fx[k];
   });
-  if (Array.isArray(src.members)) src.members.forEach(function(m){
-    if (!m || typeof m !== 'object') return;
-    const id = normImportId(m.id);
-    const name = cleanImportText(m.name, 10, true);
-    if (!id || !name || meta.members.some(function(x){ return x.id === id || x.name === name; })) return;
-    meta.members.push({ id: id, name: name, isMe: !!m.isMe });
-  });
-  if (Array.isArray(src.settlements)) src.settlements.forEach(function(t){
-    if (!t || !t.id || !(t.amount > 0)) return;
-    if (meta.settlements.some(function(x){ return x.id === t.id; })) return;
-    meta.settlements.push(t);
-  });
-  if (Array.isArray(src.deletedLedgers)) src.deletedLedgers.forEach(function(t){
-    if (!t || !t.id || !t.ledger) return;
-    if (meta.deletedLedgers.some(function(x){ return x.id === t.id; })) return;
-    meta.deletedLedgers.push(t);
-  });
-  if (Array.isArray(src.deletedRecords)) src.deletedRecords.forEach(function(t){
-    if (!t || !t.id || !t.record) return;
-    if (meta.deletedRecords.some(function(x){ return x.id === t.id; })) return;
-    meta.deletedRecords.push(t);
-  });
-  if (Array.isArray(src.catRules)) src.catRules.forEach(function(r){
-    if (!r || !r.id || !Array.isArray(r.kw)) return;
-    if (meta.catRules.some(function(x){ return x.id === r.id; })) return;
-    meta.catRules.push({ id: r.id, type: r.type === 'income' ? 'income' : 'expense', kw: r.kw.slice(0, 12), cat: r.cat });
-  });
-  if (src.fxRates && typeof src.fxRates === 'object') Object.keys(src.fxRates).forEach(function(k){
-    if (!(meta.fxRates[k] > 0) && src.fxRates[k] > 0) meta.fxRates[k] = src.fxRates[k];
-  });
-  if (Array.isArray(src.debts)) src.debts.forEach(function(d){
-    if (!d || typeof d !== 'object' || !d.id || !(d.amount > 0)) return;
-    if (meta.debts.some(function(x){ return x.id === d.id; })) return;
-    meta.debts.push(d);
-  });
-  if (src.catBudgets && typeof src.catBudgets === 'object') {
-    Object.keys(src.catBudgets).forEach(function(k){
-      if (!(meta.catBudgets[k] > 0) && src.catBudgets[k] > 0) meta.catBudgets[k] = Math.round(src.catBudgets[k]);
+  if (Array.isArray(src.debts)) {
+    for (let i = 0; i < src.debts.length && meta.debts.length < 1000; i++) {
+      const d = sanitizeDebt(src.debts[i]);
+      if (d && !meta.debts.some(function(x){ return x.id === d.id; })) meta.debts.push(d);
+    }
+  }
+  if (raw && own(raw, 'catBudgets')) {
+    meta.catBudgets = sanitizeCatBudgets(raw.catBudgets);
+  } else if (src.catBudgets && typeof src.catBudgets === 'object' && !Array.isArray(src.catBudgets)) {
+    const budgets = sanitizeCatBudgets(src.catBudgets);
+    Object.keys(budgets).forEach(function(k){
+      if (!own(meta.catBudgets, k) && Object.keys(meta.catBudgets).length >= 200) return;
+      meta.catBudgets[k] = budgets[k];
     });
   }
-  if (!meta.savingsGoal && src.savingsGoal && src.savingsGoal.target > 0) meta.savingsGoal = deepClone(src.savingsGoal);
-  if ((!meta.homeModules || !meta.homeModules.length) && Array.isArray(src.homeModules)) meta.homeModules = src.homeModules.slice();
-  if (Array.isArray(src.templates)) src.templates.forEach(function(t){
-    if (!t || typeof t !== 'object' || !t.id || typeof t.name !== 'string' || !t.name.trim()) return;
-    if (!(t.amount > 0) || t.amount > 9000000000000) return;
-    if (meta.templates.some(function(x){ return x.id === t.id; })) return;
-    const type = t.type === 'income' ? 'income' : 'expense';
-    const cat = normImportId(t.cat);
-    const tags = parseTags((Array.isArray(t.tags) ? t.tags.join(',') : t.tags) || '');
-    meta.templates.push({
-      id: String(t.id).slice(0, 60), name: cleanImportText(t.name, 12, true), type: type,
-      amount: Math.round(t.amount), cat: (cat && catExists(type, cat)) ? cat : 'other',
-      note: cleanImportText(t.note, 40, true), remark: cleanImportText(t.remark, 80, false),
-      pay: isPayId(t.pay) ? t.pay : 'wechat', payAcct: cleanImportText(t.payAcct, 24, true),
-      tags: tags, createdAt: Number(t.createdAt) > 0 ? Number(t.createdAt) : Date.now()
-    });
-  });
+  if (src.savingsGoal) {
+    const goal = sanitizeSavingsGoal(src.savingsGoal);
+    if (goal && !meta.savingsGoal) meta.savingsGoal = goal;
+  }
+  if (Array.isArray(src.homeModules) && src.homeModules.length) {
+    const sameDefault = meta.homeModules.length === DEFAULT_HOME_MODULES.length && meta.homeModules.every(function(id, i){ return id === DEFAULT_HOME_MODULES[i]; });
+    const plusSavings = meta.homeModules.length === DEFAULT_HOME_MODULES.length + 1 && DEFAULT_HOME_MODULES.every(function(id, i){ return meta.homeModules[i] === id; }) && meta.homeModules[meta.homeModules.length - 1] === 'savings';
+    const plusSavingsTicket = meta.homeModules.length === DEFAULT_HOME_MODULES.length + 2 && DEFAULT_HOME_MODULES.every(function(id, i){ return meta.homeModules[i] === id; }) && meta.homeModules[meta.homeModules.length - 2] === 'savings' && meta.homeModules[meta.homeModules.length - 1] === 'ticket';
+    if (isNew || sameDefault || plusSavings || plusSavingsTicket) meta.homeModules = src.homeModules.slice();
+  }
+  if (raw && own(raw, 'incomeGoal')) {
+    const incomeGoal = sanitizeIncomeGoalValue(raw.incomeGoal);
+    if (incomeGoal !== null) meta.incomeGoal = incomeGoal;
+  }
+  if (raw && own(raw, 'alerts')) meta.alerts = sanitizeAlertsObject(raw.alerts);
+  if (raw && own(raw, 'lastPay') && isPayId(raw.lastPay)) meta.lastPay = raw.lastPay;
+  if (raw && own(raw, 'lastPayAcct')) meta.lastPayAcct = cleanImportText(raw.lastPayAcct, 24, true);
+  if (Array.isArray(src.templates)) {
+    for (let i = 0; i < src.templates.length && meta.templates.length < 1000; i++) {
+      const t = sanitizeTemplate(src.templates[i]);
+      if (t && !meta.templates.some(function(x){ return x.id === t.id; })) meta.templates.push(t);
+    }
+  }
+  return normalizeMetaObject(meta);
 }
 function mergeBackupObject(d){
-  if (!d || typeof d !== 'object') throw new Error('bad format');
-  save();
+  if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('备份格式不正确');
+  if (Array.isArray(d.ledgers) && d.ledgers.length > 50) throw new Error('账本数量过多（最多 50 个）');
+  const prevState = state;
+  const working = deepClone(state);
+  state = working;
   let added = 0, updated = 0;
-  if (Array.isArray(d.ledgers) && d.ledgers.length) {
-    d.ledgers.forEach(function(src){
-      if (!src || typeof src !== 'object') return;
-      const srcId = normImportId(src.id) || ('l_' + uid());
-      let target = ledgerById(srcId);
-      if (!target) {
-        target = newLedgerObject(srcId, cleanImportText(src.name, 12, true) || '导入账本', cleanImportText(src.icon, 4, true) || '📒', src.template || 'daily', [], 0, {});
-        state.ledgers.push(target);
+  try {
+    if (Array.isArray(d.ledgers) && d.ledgers.length) {
+      d.ledgers.forEach(function(src){
+        if (!src || typeof src !== 'object' || Array.isArray(src)) throw new Error('备份中的账本格式不正确');
+        const srcRecords = Array.isArray(src.records) ? src.records : [];
+        if (srcRecords.length > 50000) throw new Error('单个账本的流水超过 50000 条');
+        const rawMeta = (src.meta && typeof src.meta === 'object' && !Array.isArray(src.meta)) ? src.meta : {};
+        const srcMeta = normalizeMetaObject(deepClone(rawMeta));
+        const srcId = normImportId(src.id) || ('l_' + uid());
+        let target = ledgerById(srcId);
+        let isNew = false;
+        if (!target) {
+          target = newLedgerObject(srcId, cleanImportText(src.name, 12, true) || '导入账本', cleanImportText(src.icon, 4, true) || '📒', cleanImportText(src.template, 20, true) || 'daily', [], 0, {});
+          state.ledgers.push(target);
+          isNew = true;
+          if (state.ledgers.length > 50) throw new Error('账本数量过多（最多 50 个）');
+        } else {
+          const nm = cleanImportText(src.name, 12, true);
+          const ic = cleanImportText(src.icon, 4, true);
+          const tpl = cleanImportText(src.template, 20, true);
+          if (nm) target.name = nm;
+          if (ic) target.icon = ic;
+          if (tpl) target.template = tpl;
+        }
+        mergeMetaInto(target.meta || (target.meta = normalizeMetaObject({})), srcMeta, { isNew: isNew, raw: rawMeta });
+        const targetRecords = Array.isArray(target.records) ? target.records : (target.records = []);
+        const res = mergeRecordsArray(targetRecords, srcRecords);
+        added += res.added; updated += res.updated;
+        if (own(src, 'budget') && src.budget !== null && src.budget !== '') {
+          const budget = sanitizeCentsValue(src.budget, 0);
+          if (budget === null) throw new Error('预算金额超出允许范围');
+          target.budget = budget;
+        }
+        target.meta = normalizeMetaObject(target.meta);
+      });
+      const nextActiveId = normImportId(d.activeLedgerId);
+      if (nextActiveId && ledgerById(nextActiveId)) state.activeLedgerId = nextActiveId;
+      syncStateFromActiveLedger();
+    } else {
+      const srcRecords = Array.isArray(d.records) ? d.records : [];
+      if (srcRecords.length > 50000) throw new Error('流水超过 50000 条');
+      const rawMeta = (d.meta && typeof d.meta === 'object' && !Array.isArray(d.meta)) ? d.meta : {};
+      const legacyRaw = Object.assign({}, rawMeta);
+      const legacyFields = ['incomeGoal', 'alerts', 'lastPay', 'lastPayAcct', 'members', 'settlements', 'deletedLedgers', 'deletedRecords', 'catRules', 'fxRates', 'recurring', 'debts', 'savingsGoal', 'catBudgets', 'templates', 'homeModules'];
+      legacyFields.forEach(function(k){ if (own(d, k)) legacyRaw[k] = d[k]; });
+      const legacySrc = Object.assign({}, legacyRaw, {
+        customCats: d.customCats || rawMeta.customCats || { expense: [], income: [] },
+        hiddenCats: d.hiddenCats || rawMeta.hiddenCats || { expense: [], income: [] },
+        cards: Array.isArray(d.cards) ? d.cards : rawMeta.cards
+      });
+      const srcMeta = normalizeMetaObject(deepClone(legacySrc));
+      const res = mergeRecordsArray(state.records, srcRecords);
+      added = res.added; updated = res.updated;
+      mergeMetaInto(state.meta, srcMeta, { isNew: false, raw: legacyRaw });
+      if (own(d, 'budget') && d.budget !== null && d.budget !== '') {
+        const budget = sanitizeCentsValue(d.budget, 0);
+        if (budget === null) throw new Error('预算金额超出允许范围');
+        state.budget = budget;
       }
-      const srcMeta = normalizeMetaObject(deepClone(src.meta || {}));
-      mergeMetaInto(target.meta || (target.meta = normalizeMetaObject({})), srcMeta);
-      const res = mergeRecordsArray(Array.isArray(target.records) ? target.records : (target.records = []), Array.isArray(src.records) ? src.records : []);
-      added += res.added; updated += res.updated;
-      if (typeof src.budget === 'number' && Number.isFinite(src.budget) && src.budget > 0 && !target.budget) target.budget = Math.round(src.budget);
-      target.meta = normalizeMetaObject(target.meta);
-    });
-    const nextActiveId = normImportId(d.activeLedgerId);
-    if (nextActiveId && ledgerById(nextActiveId)) state.activeLedgerId = nextActiveId;
-    syncStateFromActiveLedger();
-    save();
-    render();
-    closeToolPage();
-    toast('导入完成：新增 ' + added + ' 条，更新 ' + updated + ' 条');
-    return;
+    }
+    syncActiveLedgerSnapshot();
+    const ok = save({ silent: true });
+    if (!ok) throw new Error('保存失败：设备存储空间不足，已撤销本次导入');
+  } catch (e) {
+    state = prevState;
+    try { render(); } catch (_e) {}
+    throw new Error((e && e.message) ? e.message : '备份格式不正确');
   }
-  const res = mergeRecordsArray(state.records, Array.isArray(d.records) ? d.records : []);
-  added = res.added; updated = res.updated;
-  const srcMeta = normalizeMetaObject({
-    customCats: d.customCats || (d.meta && d.meta.customCats) || { expense: [], income: [] },
-    hiddenCats: d.hiddenCats || (d.meta && d.meta.hiddenCats) || { expense: [], income: [] },
-    cards: Array.isArray(d.cards) ? d.cards : []
-  });
-  mergeMetaInto(state.meta, srcMeta);
-  if (typeof d.budget === 'number' && Number.isFinite(d.budget) && d.budget >= 0 && d.budget <= 9000000000000 && !state.budget) state.budget = Math.round(d.budget);
-  save();
   render();
   closeToolPage();
   toast('导入完成：新增 ' + added + ' 条，更新 ' + updated + ' 条');
+  return { added: added, updated: updated };
 }
 function importDataFileV197(file){
   if (!file) return;
@@ -8439,7 +8903,7 @@ function importDataFileV197(file){
     try {
       const d = JSON.parse(text);
       mergeBackupObject(d);
-    } catch(e) { toast('导入失败：文件格式不正确'); }
+    } catch(e) { toast('导入失败：' + (e && e.message ? e.message : '文件格式不正确')); }
   };
   reader.onerror = function(){ toast('文件读取失败'); };
   reader.readAsText(file);
@@ -9087,6 +9551,24 @@ function deletedRecordsForActive(){
   return (state.meta.deletedRecords || []).filter(function(x){ return x && x.record && (!x.ledgerId || x.ledgerId === lid); })
     .sort(function(a, b){ return (b.deletedAt || 0) - (a.deletedAt || 0); });
 }
+function recycleRecordById(id){
+  const recId = String(id || '');
+  const idx = state.records.findIndex(function(r){ return r && r.id === recId; });
+  if (idx < 0) return false;
+  const rec = state.records[idx];
+  const hadBin = Array.isArray(state.meta.deletedRecords);
+  const prevBin = hadBin ? state.meta.deletedRecords.slice() : null;
+  const bin = hadBin ? state.meta.deletedRecords : (state.meta.deletedRecords = []);
+  bin.unshift({ id: rec.id, deletedAt: Date.now(), ledgerId: recycleLedgerId(), record: deepClone(rec) });
+  if (bin.length > 50) bin.length = 50;
+  state.records.splice(idx, 1);
+  if (!save({ silent: true })) {
+    state.records.splice(idx, 0, rec);
+    if (hadBin) state.meta.deletedRecords = prevBin; else delete state.meta.deletedRecords;
+    return false;
+  }
+  return true;
+}
 function restoreDeletedRecord(id){
   const bin = state.meta.deletedRecords || [];
   const item = bin.find(function(x){ return x && x.id === id; });
@@ -9608,6 +10090,12 @@ function apiParseQuery(qs){
   });
   return out;
 }
+function apiIsValidMonth(v){
+  const m = /^(\d{4})-(\d{2})$/.exec(typeof v === 'string' ? v : '');
+  if (!m) return false;
+  const y = Number(m[1]), mo = Number(m[2]);
+  return y >= 2000 && y <= 2100 && mo >= 1 && mo <= 12;
+}
 function apiRunTool(name, args){
   args = (args && typeof args === 'object' && !Array.isArray(args)) ? args : {};
   const yuan = function(c){ return Math.round(Number(c) || 0) / 100; };
@@ -9620,13 +10108,17 @@ function apiRunTool(name, args){
       return { ok: true, data: { version: APP_VERSION, currency: 'CNY', ledger: { id: al.id, name: al.name, icon: al.icon }, recordCount: state.records.length, month: mk, monthExpense: yuan(st.expense), monthIncome: yuan(st.income), monthBalance: yuan(st.balance), budget: yuan(state.budget), today: ymd(now) } };
     }
     if (name === 'get_summary') {
-      const mk = /^\d{4}-\d{2}$/.test(String(args.month || '')) ? String(args.month) : monthKeyOf(new Date());
+      const rawMonth = args.month === undefined || args.month === null ? '' : String(args.month);
+      if (rawMonth && !apiIsValidMonth(rawMonth)) return fail('invalid_month');
+      const mk = rawMonth || monthKeyOf(new Date());
       const rg = monthRange(mk), st = getStats(ymd(rg.start), ymd(rg.end));
       return { ok: true, data: { month: mk, expense: yuan(st.expense), income: yuan(st.income), balance: yuan(st.balance), count: st.count, expCount: st.expCount, incCount: st.incCount, avgDay: yuan(st.avgDay), activeDays: st.activeDays, topCategory: st.top ? catById('expense', st.top.cat).name : null,
         byCategory: st.byCat.map(function(c){ const ct = catById('expense', c.cat); return { id: c.cat, name: ct.name, amount: yuan(c.amount), count: c.count }; }) } };
     }
     if (name === 'list_records') {
-      const month = /^\d{4}-\d{2}$/.test(String(args.month || '')) ? String(args.month) : '';
+      const rawMonth = args.month === undefined || args.month === null ? '' : String(args.month);
+      if (rawMonth && !apiIsValidMonth(rawMonth)) return fail('invalid_month');
+      const month = rawMonth;
       const type = (args.type === 'expense' || args.type === 'income' || args.type === 'transfer') ? args.type : '';
       const limit = Math.max(1, Math.min(200, parseInt(args.limit, 10) || 50));
       const offset = Math.max(0, parseInt(args.offset, 10) || 0);
@@ -9644,8 +10136,12 @@ function apiRunTool(name, args){
       if (cents === null) return fail('invalid_amount');
       const note = cleanImportText(args.note || '', 40, true);
       const remark = cleanImportText(args.remark || '', 80, true);
-      const date = isValidImportDate(args.date) ? args.date : ymd(new Date());
-      const time = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(args.time || '')) ? String(args.time) : hm(new Date());
+      const rawDate = args.date === undefined || args.date === null ? '' : String(args.date);
+      if (rawDate && !isValidImportDate(rawDate)) return fail('invalid_date');
+      const date = rawDate || ymd(new Date());
+      const rawTime = args.time === undefined || args.time === null ? '' : String(args.time);
+      if (rawTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(rawTime)) return fail('invalid_time');
+      const time = rawTime || hm(new Date());
       let cat = typeof args.cat === 'string' ? args.cat : '';
       if (cat) { if (!catExists(type, cat)) return fail('invalid_category'); }
       else { cat = guessCategory((note + ' ' + remark).trim(), type); if (!catExists(type, cat)) cat = 'other'; }
@@ -9657,14 +10153,16 @@ function apiRunTool(name, args){
       if (tags.length) rec.tags = tags;
       rec.extId = recFingerprint(rec);
       state.records.push(rec);
-      save(); render();
+      if (!save({ silent: true })) { state.records.pop(); return fail('save_failed', 500); }
+      render();
       return { ok: true, data: apiRecordOut(rec) };
     }
     if (name === 'delete_record') {
       const id = String(args.id || '');
       if (!id) return fail('missing_id');
-      if (!recycleRecordById(id)) return fail('not_found', 404);
-      save(); render();
+      if (!state.records.some(function(r){ return r && r.id === id; })) return fail('not_found', 404);
+      if (!recycleRecordById(id)) return fail('save_failed', 500);
+      render();
       return { ok: true, data: { id: id, movedToRecycleBin: true } };
     }
     if (name === 'list_categories') {
@@ -9688,7 +10186,7 @@ function apiRunTool(name, args){
     }
     if (name === 'compare_months') {
       const a = String(args.a || ''), b = String(args.b || '');
-      if (!/^\d{4}-\d{2}$/.test(a) || !/^\d{4}-\d{2}$/.test(b)) return fail('invalid_month');
+      if (!apiIsValidMonth(a) || !apiIsValidMonth(b)) return fail('invalid_month');
       const cm = compareMonths(a, b);
       return { ok: true, data: { a: { month: cm.aKey, expense: yuan(cm.a.exp), income: yuan(cm.a.inc), count: cm.a.count }, b: { month: cm.bKey, expense: yuan(cm.b.exp), income: yuan(cm.b.inc), count: cm.b.count }, expenseDelta: yuan(cm.expDelta), expensePct: cm.expPct, rows: cm.rows.map(function(r){ const ct = catById('expense', r.cat); return { cat: r.cat, name: ct.name, a: yuan(r.a), b: yuan(r.b), delta: yuan(r.delta), pct: r.pct }; }) } };
     }
@@ -9707,9 +10205,11 @@ function apiRunTool(name, args){
     }
     if (name === 'set_budget') {
       const n = Number(args.amount);
-      if (!isFinite(n) || n < 0) return fail('invalid_amount');
+      if (!isFinite(n) || n < 0 || n > 90000000000) return fail('invalid_amount');
+      const prev = state.budget;
       state.budget = Math.round(n * 100);
-      save(); render();
+      if (!save({ silent: true })) { state.budget = prev; return fail('save_failed', 500); }
+      render();
       return { ok: true, data: { budget: yuan(state.budget) } };
     }
     if (name === 'search_records') {
@@ -9780,14 +10280,13 @@ function apiManifestObject(){
 }
 function apiOpenApiObject(){
   const c = apiCfg();
-  const q = { type: 'object', properties: { token: { type: 'string', description: '也可以改用 Authorization: Bearer <token>' } } };
   const sec = [{ bearerAuth: [] }];
   const ok = { description: '成功返回 { ok: true, data: ... }', content: { 'application/json': { schema: { type: 'object' } } } };
   return {
     openapi: '3.0.3',
-    info: { title: '栗子记账 · 本地 API', version: APP_VERSION, description: '仅监听 127.0.0.1，请在请求头携带 Authorization: Bearer <token>' },
+    info: { title: '栗子记账 · 本地 API', version: APP_VERSION, description: '仅监听 127.0.0.1，请在请求头携带 Authorization: Bearer <token>（不接受 URL 查询参数 token）' },
     servers: [{ url: apiBaseUrl() }],
-    components: { securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer' } } },
+    components: { securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', description: 'Token 仅通过 Authorization: Bearer 或 X-Lizi-Token 请求头传递' } } },
     security: sec,
     paths: {
       '/api/health': { get: { summary: '存活探测（无需 Token）', security: [], responses: { '200': ok } } },
@@ -9817,9 +10316,9 @@ function apiDocsText(){
     '# 栗子记账 · 本地 API 接入文档',
     '',
     '- 服务地址：' + base + '（仅监听 127.0.0.1，本机回环）',
-    '- 鉴权：请求头 `Authorization: Bearer ' + token + '`（或 `X-Lizi-Token: <token>`、查询参数 `?token=`）',
+    '- 鉴权：请求头 `Authorization: Bearer ' + token + '`（或 `X-Lizi-Token: <token>`）；不接受 URL 查询参数传递 Token，避免泄漏到历史记录/日志',
     '- 响应格式：`{"ok":true,"data":...}` / `{"ok":false,"error":"..."}`，金额单位统一为元',
-    '- 注意：需保持栗子记账 App 进程存活；退出应用后服务自动停止；Token 只保存在本机',
+    '- 注意：需保持栗子记账 App 进程存活；退出应用后服务自动停止；Token 只保存在本机，请勿写入 URL 或共享给他人',
     '',
     '## 快速开始',
     '',

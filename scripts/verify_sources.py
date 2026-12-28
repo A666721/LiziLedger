@@ -128,14 +128,24 @@ class RepositoryIntegrityTests(unittest.TestCase):
             'error("unauthorized")',
             'headers.get("authorization")',
             'headers.get("x-lizi-token")',
+            'static boolean isAuthorized',
             'constantTimeEquals(got, token)',
+            'new ThreadPoolExecutor(',
+            'new LinkedBlockingQueue<Runnable>(API_QUEUE_CAPACITY)',
+            'ThreadPoolExecutor.AbortPolicy',
             'window.__liziApiHandle',
         ]
         for item in required:
             self.assertIn(item, api, f"Missing local API guardrail: {item}")
+        self.assertNotIn("newCachedThreadPool", api, "Local API thread pool must stay bounded")
+        self.assertNotIn("URLDecoder", api, "URL query token authentication must not be accepted")
+        self.assertNotIn("query.split", api, "Authorization must only come from request headers")
         html = CANONICAL_HTML.read_text(encoding="utf-8")
         self.assertIn("window.__liziApiHandle = apiHandleRequest", html, "JS API handler is not wired")
         self.assertIn("startLocalApi", html, "JS does not start the local API server")
+        self.assertNotIn("?token=", html, "URL token must not be documented or supported")
+        self.assertIn("invalid_date", html, "API must reject invalid dates instead of defaulting")
+        self.assertIn("apiIsValidMonth", html, "API must validate month arguments")
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed; inline JS syntax check skipped")
     def test_inline_javascript_parses(self):

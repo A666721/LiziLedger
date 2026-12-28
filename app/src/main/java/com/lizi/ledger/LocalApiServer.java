@@ -18,7 +18,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -37,6 +39,26 @@ final class LocalApiServer {
     private static final int MAX_BODY = 65536;
     private static final int MAX_HEADER_BYTES = 16384;
     private static final long JS_TIMEOUT_MS = 8000;
+    static final int API_WORKER_THREADS = 4;
+    static final int API_QUEUE_CAPACITY = 16;
+
+    static ExecutorService newWorkerPool() {
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(
+                API_WORKER_THREADS, API_WORKER_THREADS,
+                30L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<Runnable>(API_QUEUE_CAPACITY),
+                new ThreadFactory() {
+                    private int index = 0;
+                    @Override public Thread newThread(Runnable r) {
+                        Thread t = new Thread(r, "lizi-api-worker-" + (++index));
+                        t.setDaemon(true);
+                        return t;
+                    }
+                },
+                new ThreadPoolExecutor.AbortPolicy());
+        executor.allowCoreThreadTimeOut(true);
+        return executor;
+    }
 
     private final WebView webView;
     private final VersionProvider versionProvider;
@@ -77,7 +99,7 @@ final class LocalApiServer {
             return false;
         }
         running.set(true);
-        pool = Executors.newCachedThreadPool();
+        pool = newWorkerPool();
         acceptThread = new Thread(new Runnable() {
             @Override public void run() { acceptLoop(); }
         }, "lizi-api-accept");
@@ -190,7 +212,7 @@ final class LocalApiServer {
                 return;
             }
 
-            if (!authorized(headers, query)) {
+            if (!isAuthorized(headers, token)) {
                 writeJson(out, 401, error("unauthorized"));
                 return;
             }
@@ -246,21 +268,13 @@ final class LocalApiServer {
         return result[0];
     }
 
-    private boolean authorized(Map<String, String> headers, String query) {
+    static boolean isAuthorized(Map<String, String> headers, String token) {
+        if (headers == null || token == null || token.isEmpty()) return false;
         String got = headers.get("authorization");
         if (got != null && got.toLowerCase(Locale.US).startsWith("bearer ")) {
             got = got.substring(7).trim();
         }
         if (got == null || got.isEmpty()) got = headers.get("x-lizi-token");
-        if ((got == null || got.isEmpty()) && query != null && !query.isEmpty()) {
-            for (String kv : query.split("&")) {
-                int i = kv.indexOf('=');
-                if (i > 0 && kv.substring(0, i).equals("token")) {
-                    try { got = java.net.URLDecoder.decode(kv.substring(i + 1), "UTF-8"); } catch (Exception ignored) {}
-                    break;
-                }
-            }
-        }
         if (got == null || got.isEmpty()) return false;
         return constantTimeEquals(got, token);
     }
