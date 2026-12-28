@@ -134,9 +134,16 @@ class RepositoryIntegrityTests(unittest.TestCase):
             'new LinkedBlockingQueue<Runnable>(API_QUEUE_CAPACITY)',
             'ThreadPoolExecutor.AbortPolicy',
             'window.__liziApiHandle',
+            'interface JsBridge',
+            'error("incomplete_body")',
+            'if (n < 0) {',
+            'catch (SocketTimeoutException e)',
         ]
         for item in required:
             self.assertIn(item, api, f"Missing local API guardrail: {item}")
+        socket_tests = (ROOT / "app" / "src" / "test" / "java" / "com" / "lizi" / "ledger" / "LocalApiServerSocketTest.java").read_text(encoding="utf-8")
+        self.assertIn("incompleteBodyReturns400WithoutCallingBridge", socket_tests)
+        self.assertIn("shutdownOutput()", socket_tests)
         self.assertNotIn("newCachedThreadPool", api, "Local API thread pool must stay bounded")
         self.assertNotIn("URLDecoder", api, "URL query token authentication must not be accepted")
         self.assertNotIn("query.split", api, "Authorization must only come from request headers")
@@ -146,6 +153,78 @@ class RepositoryIntegrityTests(unittest.TestCase):
         self.assertNotIn("?token=", html, "URL token must not be documented or supported")
         self.assertIn("invalid_date", html, "API must reject invalid dates instead of defaulting")
         self.assertIn("apiIsValidMonth", html, "API must validate month arguments")
+        self.assertNotIn("借鉴", html, "HTML comments should describe implementation, not research notes")
+        token_fn = re.search(r"function apiNewToken\(\)\s*\{.*?\n\}", html, re.S)
+        self.assertIsNotNone(token_fn, "apiNewToken function is missing")
+        token_body = token_fn.group(0)
+        self.assertIn("getRandomValues", token_body)
+        self.assertIn("new Uint8Array(32)", token_body)
+        self.assertNotIn("Math.random", token_body, "API token generation must never fall back to Math.random")
+        self.assertIn("secure_random_unavailable", html, "API must fail closed when secure random is unavailable")
+
+    def test_fx_sync_uses_fixed_allowlisted_endpoints_and_keeps_manual_rates(self):
+        source = MAIN_JAVA.read_text(encoding="utf-8")
+        for item in [
+            'FX_PROVIDER_IDS = {',
+            'FX_PROVIDER_HOSTS = {',
+            'FX_PROVIDER_URLS = {',
+            '"api.frankfurter.dev", "open.er-api.com", "latest.currency-api.pages.dev", "cdn.jsdelivr.net"',
+            '"https://api.frankfurter.dev/v1/latest?base=CNY"',
+            '"https://open.er-api.com/v6/latest/CNY"',
+            '"https://latest.currency-api.pages.dev/v1/currencies/cny.json"',
+            '"https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/cny.json"',
+            'private static String fxProviderUrl(String provider)',
+            'private static boolean fxIsAllowedHost(String host)',
+            'private String fxRequestSync(String provider)',
+            'public void fxRatesAsync(final String reqId, final String provider)',
+            'public String takeFxResponse(String reqId)',
+            'window.__liziFxResponse',
+            'fxResponses.clear()',
+        ]:
+            self.assertIn(item, source, f"Missing FX native guardrail: {item}")
+        self.assertNotIn('fxRatesAsync(final String reqId, final String rawUrl', source, "FX bridge must not accept arbitrary URLs")
+        fx_body = re.search(r"private String fxRequestSync\(String provider\)\s*\{.*?\n    \}", source, re.S)
+        self.assertIsNotNone(fx_body, "fxRequestSync method is missing")
+        body = fx_body.group(0)
+        self.assertIn('fxProviderUrl(provider)', body)
+        self.assertIn('"https".equalsIgnoreCase(url.getProtocol())', body)
+        self.assertIn('fxIsAllowedHost(normalizeHost(url.getHost()))', body)
+        self.assertIn('url.getPort() != 443', body)
+        self.assertIn('setInstanceFollowRedirects(false)', body)
+        self.assertIn('MAX_FX_RESPONSE', body)
+        html = CANONICAL_HTML.read_text(encoding="utf-8")
+        for item in [
+            "FX_API_SOURCE",
+            "FX_PROVIDERS",
+            "FX_FIAT_CODES",
+            "fxParseFrankfurterPayload",
+            "fxParseProviderPayload",
+            "fxSyncAttempt",
+            "fxRatesAsync(reqId, provider.id)",
+            "takeFxResponse",
+            "fxAutoRates",
+            "fxRateDate",
+            "fxSyncAt",
+            "fxSource",
+            "fxAutoSync",
+            "open.er-api.com",
+            "latest.currency-api.pages.dev",
+            "cdn.jsdelivr.net",
+            'data-action="fx-sync"',
+            'data-action="fx-autosync"',
+            'data-action="fx-mode"',
+            "立即同步",
+            "自动同步",
+            "全部来源失败时不会覆盖已有汇率",
+            "fxStartAutoSyncTimer();",
+            "if (ui.tool === 'fx') fxMaybeAutoSync();",
+            "if (!save({ silent: true })) {",
+            "Object.assign(meta, old);",
+            "汇率已获取，但本地保存失败，请检查设备存储空间",
+            "}, 65000);",
+        ]:
+            self.assertIn(item, html, f"Missing FX frontend guardrail: {item}")
+        self.assertNotIn("api.frankfurter.app", html, "Use the current official api.frankfurter.dev endpoint")
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed; inline JS syntax check skipped")
     def test_inline_javascript_parses(self):

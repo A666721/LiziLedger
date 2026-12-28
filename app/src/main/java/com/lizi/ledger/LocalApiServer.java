@@ -3,8 +3,6 @@ package com.lizi.ledger;
 import android.webkit.ValueCallback;
 import android.webkit.WebView;
 
-import org.json.JSONObject;
-
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
@@ -23,6 +21,8 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Loopback-only HTTP API bridge.
@@ -36,11 +36,17 @@ final class LocalApiServer {
         String versionName();
     }
 
+    interface JsBridge {
+        String evaluate(String js);
+    }
+
     private static final int MAX_BODY = 65536;
     private static final int MAX_HEADER_BYTES = 16384;
     private static final long JS_TIMEOUT_MS = 8000;
     static final int API_WORKER_THREADS = 4;
     static final int API_QUEUE_CAPACITY = 16;
+    private static final Pattern RESULT_OK_FALSE = Pattern.compile("\"ok\"\\s*:\\s*false(?:\\s*[,}])");
+    private static final Pattern RESULT_STATUS = Pattern.compile("\"status\"\\s*:\\s*(\\d{3})(?:\\s*[,}])");
 
     static ExecutorService newWorkerPool() {
         ThreadPoolExecutor executor = new ThreadPoolExecutor(
@@ -60,20 +66,32 @@ final class LocalApiServer {
         return executor;
     }
 
-    private final WebView webView;
     private final VersionProvider versionProvider;
     private final int port;
     private final String token;
+    private final JsBridge jsBridge;
+    private final int socketTimeoutMs;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private volatile ServerSocket serverSocket;
     private volatile Thread acceptThread;
     private volatile ExecutorService pool;
 
     LocalApiServer(WebView webView, VersionProvider versionProvider, int port, String token) {
-        this.webView = webView;
+        this(versionProvider, port, token, webView == null ? null : new JsBridge() {
+            @Override public String evaluate(String js) { return evaluateJsSync(webView, js); }
+        });
+    }
+
+    LocalApiServer(VersionProvider versionProvider, int port, String token, JsBridge jsBridge) {
+        this(versionProvider, port, token, jsBridge, 15000);
+    }
+
+    LocalApiServer(VersionProvider versionProvider, int port, String token, JsBridge jsBridge, int socketTimeoutMs) {
         this.versionProvider = versionProvider;
         this.port = port;
         this.token = token == null ? "" : token;
+        this.jsBridge = jsBridge;
+        this.socketTimeoutMs = socketTimeoutMs > 0 ? socketTimeoutMs : 15000;
     }
 
     boolean isRunning() {
@@ -86,7 +104,7 @@ final class LocalApiServer {
 
     synchronized boolean start() {
         if (running.get()) return true;
-        if (webView == null || token.length() < 16) return false;
+        if (jsBridge == null || token.length() < 16) return false;
         if (port < 1024 || port > 65535) return false;
         try {
             ServerSocket ss = new ServerSocket();
@@ -149,7 +167,7 @@ final class LocalApiServer {
 
     private void handle(Socket socket) {
         try {
-            socket.setSoTimeout(15000);
+            socket.setSoTimeout(socketTimeoutMs);
             InputStream in = socket.getInputStream();
             OutputStream out = socket.getOutputStream();
 
@@ -183,10 +201,19 @@ final class LocalApiServer {
             if (contentLength > 0) {
                 byte[] buf = new byte[contentLength];
                 int read = 0;
-                while (read < contentLength) {
-                    int n = in.read(buf, read, contentLength - read);
-                    if (n < 0) break;
-                    read += n;
+                try {
+                    while (read < contentLength) {
+                        int n = in.read(buf, read, contentLength - read);
+                        if (n < 0) {
+                            writeJson(out, 400, error("incomplete_body"));
+                            return;
+                        }
+                        if (n == 0) continue;
+                        read += n;
+                    }
+                } catch (SocketTimeoutException e) {
+                    writeJson(out, 400, error("incomplete_body"));
+                    return;
                 }
                 body = new String(buf, 0, read, StandardCharsets.UTF_8);
             }
@@ -203,12 +230,9 @@ final class LocalApiServer {
 
             // Unauthenticated liveness probe only; contains no user data.
             if (path.equals("/api/health") && method.equals("GET")) {
-                JSONObject o = new JSONObject();
-                o.put("ok", true);
-                o.put("app", "LiziLedger");
-                o.put("api", 1);
-                o.put("version", safeVersion());
-                writeJson(out, 200, o.toString());
+                String health = "{\"ok\":true,\"app\":\"LiziLedger\",\"api\":1,\"version\":"
+                        + jsonQuote(safeVersion()) + "}";
+                writeJson(out, 200, health);
                 return;
             }
 
@@ -218,20 +242,17 @@ final class LocalApiServer {
             }
 
             String js = "window.__liziApiHandle&&window.__liziApiHandle("
-                    + JSONObject.quote(method) + ","
-                    + JSONObject.quote(path) + ","
-                    + JSONObject.quote(query) + ","
-                    + JSONObject.quote(body) + ")";
-            String result = evaluateJsSync(js);
+                    + jsonQuote(method) + ","
+                    + jsonQuote(path) + ","
+                    + jsonQuote(query) + ","
+                    + jsonQuote(body) + ")";
+            String result = jsBridge.evaluate(js);
             if (result == null || result.trim().isEmpty() || "null".equals(result.trim())) {
                 writeJson(out, 503, error("bridge_unavailable"));
                 return;
             }
             int status = 200;
-            try {
-                JSONObject ro = new JSONObject(result);
-                if (!ro.optBoolean("ok", true)) status = ro.optInt("status", 400);
-            } catch (Exception ignored) {}
+            if (apiResultFailed(result)) status = apiResultStatus(result);
             writeRaw(out, status, result);
         } catch (Exception e) {
             try { writeJson(socket.getOutputStream(), 500, error("internal_error")); } catch (Exception ignored) {}
@@ -240,8 +261,7 @@ final class LocalApiServer {
         }
     }
 
-    private String evaluateJsSync(final String js) {
-        final WebView wv = webView;
+    private static String evaluateJsSync(final WebView wv, final String js) {
         if (wv == null) return null;
         final String[] result = {null};
         final CountDownLatch latch = new CountDownLatch(1);
@@ -297,14 +317,48 @@ final class LocalApiServer {
     }
 
     private static String error(String code) {
-        try {
-            JSONObject o = new JSONObject();
-            o.put("ok", false);
-            o.put("error", code);
-            return o.toString();
-        } catch (Exception e) {
-            return "{\"ok\":false,\"error\":\"" + code + "\"}";
+        return "{\"ok\":false,\"error\":" + jsonQuote(code) + "}";
+    }
+
+    private static boolean apiResultFailed(String result) {
+        return result != null && RESULT_OK_FALSE.matcher(result).find();
+    }
+
+    private static int apiResultStatus(String result) {
+        Matcher matcher = RESULT_STATUS.matcher(result);
+        if (matcher.find()) {
+            try {
+                int status = Integer.parseInt(matcher.group(1));
+                if (status >= 400 && status <= 599) return status;
+            } catch (Exception ignored) {}
         }
+        return 400;
+    }
+
+    private static String jsonQuote(String value) {
+        String s = value == null ? "" : value;
+        StringBuilder sb = new StringBuilder(s.length() + 16);
+        sb.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"': sb.append("\\\""); break;
+                case '\\': sb.append("\\\\"); break;
+                case '\b': sb.append("\\b"); break;
+                case '\f': sb.append("\\f"); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                default:
+                    if (c < 0x20 || c == '\u2028' || c == '\u2029') {
+                        sb.append(String.format(Locale.US, "\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+            }
+        }
+        sb.append('"');
+        return sb.toString();
     }
 
     private static String readLine(InputStream in) throws Exception {
