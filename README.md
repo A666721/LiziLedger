@@ -82,7 +82,7 @@ CI 会自动执行源码完整性检查并构建 Debug APK。Release 构建要�
 - `LIZI_KEY_ALIAS`
 - `LIZI_KEY_PASSWORD`
 
-随后推送与 `app/build.gradle` 中 versionName 完全一致的版本标签（例如 `v1.9.5`）。发布工作流会验证标签、签名 APK、生成 SHA-256 与构建来源证明，并发布 Release。缺少签名密钥时工作流会失败，不会发布无法覆盖安装的未签名 APK。
+随后推送与 `app/build.gradle` 中 versionName 完全一致的版本标签（例如 `vX.Y.Z`）。发布工作流会验证标签、签名 APK、生成 SHA-256 与构建来源证明，并发布 Release。缺少签名密钥时工作流会失败，不会发布无法覆盖安装的未签名 APK。
 
 **重要：** 如果更换签名密钥，Android 将不允许直接覆盖升级已安装版本。请务必备份原始签名密钥；如果原密钥已经丢失，必须先制定迁移方案，不能假定新密钥可以无缝升级。
 
