@@ -1295,4 +1295,192 @@ fxSandbox.fxToggleAutoSync();
 assert.strictEqual(fxSandbox.state.meta.fxAutoSync, false);
 assert(fxSandbox.toasts.some(function(t){ return t.indexOf('自动同步已关闭') >= 0; }));
 
+// 8.7 全局背景设置：默认跟随系统、纯白/纯黑强制主题、跟随系统响应系统深浅色、持久化与失败回滚
+const themeStore = {};
+const themeToasts = [];
+let themeRenderCount = 0;
+let themeMeta = { content: '', setAttribute(k, v) { if (k === 'content') this.content = String(v); } };
+const themeRoot = {
+  attrs: {},
+  style: {},
+  setAttribute(k, v) { this.attrs[k] = String(v); },
+  getAttribute(k) { return this.attrs[k]; }
+};
+let themeStorageFail = false;
+const themeSandbox = {
+  UI_BG_MODE_KEY: 'lizi_ui_bg_mode_v1',
+  UI_BG_MODES: { follow: '跟随系统', white: '纯白', black: '纯黑' },
+  localStorage: {
+    getItem(k) { return Object.prototype.hasOwnProperty.call(themeStore, k) ? themeStore[k] : null; },
+    setItem(k, v) { if (themeStorageFail) throw new Error('quota'); themeStore[k] = String(v); }
+  },
+  document: { documentElement: themeRoot, querySelector: () => themeMeta },
+  toast: msg => themeToasts.push(msg),
+  render: () => { themeRenderCount++; },
+  window: {}
+};
+const nativeThemeCalls = [];
+let nativeSystemDarkResult = null;
+themeSandbox.window.matchMedia = () => ({ matches: false, addEventListener() {}, addListener() {} });
+themeSandbox.window.LizhiNative = {
+  isSystemDarkMode() { return nativeSystemDarkResult === true; },
+  setAppTheme(dark) { nativeThemeCalls.push(dark); }
+};
+vm.createContext(themeSandbox);
+vm.runInContext([
+  extractConst(appScript, 'UI_BG_MODE_KEY'),
+  extractConst(appScript, 'UI_BG_MODES'),
+  extractFunction(appScript, 'uiBgMode'),
+  extractFunction(appScript, 'uiSystemDark'),
+  extractFunction(appScript, 'uiResolveTheme'),
+  extractFunction(appScript, 'applyUiTheme'),
+  extractFunction(appScript, 'uiSetBgMode')
+].join('\n'), themeSandbox);
+
+assert.strictEqual(themeSandbox.uiBgMode(), 'follow', '未设置时默认跟随系统');
+themeStore.lizi_ui_bg_mode_v1 = 'bogus';
+assert.strictEqual(themeSandbox.uiBgMode(), 'follow', '非法存储值回退跟随系统');
+delete themeStore.lizi_ui_bg_mode_v1;
+assert.strictEqual(themeSandbox.uiResolveTheme('follow', true), 'dark');
+assert.strictEqual(themeSandbox.uiResolveTheme('follow', false), 'light');
+assert.strictEqual(themeSandbox.uiResolveTheme('white', true), 'light', '纯白不受系统深色影响');
+assert.strictEqual(themeSandbox.uiResolveTheme('black', false), 'dark', '纯黑不受系统浅色影响');
+
+assert.strictEqual(themeSandbox.uiSetBgMode('white'), true);
+assert.strictEqual(themeStore.lizi_ui_bg_mode_v1, 'white');
+assert.strictEqual(themeRoot.attrs['data-bg-mode'], 'white');
+assert.strictEqual(themeRoot.attrs['data-theme'], 'light');
+assert.strictEqual(themeRoot.style.colorScheme, 'light');
+assert.strictEqual(themeMeta.content, '#FFFFFF');
+assert.deepStrictEqual(nativeThemeCalls, [false]);
+assert.strictEqual(themeRenderCount, 1);
+assert(themeToasts.some(t => t.indexOf('纯白') >= 0));
+
+assert.strictEqual(themeSandbox.uiSetBgMode('black'), true);
+assert.strictEqual(themeRoot.attrs['data-bg-mode'], 'black');
+assert.strictEqual(themeRoot.attrs['data-theme'], 'dark');
+assert.strictEqual(themeRoot.style.colorScheme, 'dark');
+assert.strictEqual(themeMeta.content, '#000000');
+assert.deepStrictEqual(nativeThemeCalls, [false, true]);
+
+// 跟随系统：系统当前为深色 -> 深色；系统浅色 -> 浅色
+themeStore.lizi_ui_bg_mode_v1 = 'follow';
+nativeSystemDarkResult = true;
+assert.strictEqual(themeSandbox.applyUiTheme(), 'dark');
+assert.strictEqual(themeRoot.attrs['data-bg-mode'], 'follow');
+assert.strictEqual(themeRoot.attrs['data-theme'], 'dark');
+nativeSystemDarkResult = false;
+const savedNativeBridge = themeSandbox.window.LizhiNative;
+themeSandbox.window.LizhiNative = null;
+themeSandbox.window.matchMedia = () => ({ matches: true, addEventListener() {}, addListener() {} });
+assert.strictEqual(themeSandbox.applyUiTheme(), 'dark', '无原生桥时按 matchMedia 系统深色');
+themeSandbox.window.matchMedia = () => ({ matches: false, addEventListener() {}, addListener() {} });
+assert.strictEqual(themeSandbox.applyUiTheme(), 'light');
+themeSandbox.window.LizhiNative = savedNativeBridge;
+
+// 非法模式不保存、不应用、不提示
+const beforeInvalidStore = JSON.stringify(themeStore);
+const beforeInvalidToasts = themeToasts.length;
+const beforeInvalidCalls = nativeThemeCalls.length;
+assert.strictEqual(themeSandbox.uiSetBgMode('gray'), false);
+assert.strictEqual(JSON.stringify(themeStore), beforeInvalidStore);
+assert.strictEqual(themeToasts.length, beforeInvalidToasts);
+assert.strictEqual(nativeThemeCalls.length, beforeInvalidCalls);
+
+// 本地存储失败：不切换主题、不提示成功
+themeStore.lizi_ui_bg_mode_v1 = 'white';
+themeSandbox.applyUiTheme();
+nativeThemeCalls.length = 0;
+themeToasts.length = 0;
+themeStorageFail = true;
+assert.strictEqual(themeSandbox.uiSetBgMode('black'), false);
+assert.strictEqual(themeStore.lizi_ui_bg_mode_v1, 'white', '存储失败时保留原背景模式');
+assert.strictEqual(themeRoot.attrs['data-theme'], 'light');
+assert.strictEqual(nativeThemeCalls.length, 0);
+assert(themeToasts.some(t => t.indexOf('保存失败') >= 0));
+themeStorageFail = false;
+
+// 首屏早期引导脚本：在样式加载前直接设置 html 属性，无闪白且跟随系统深色
+const bootScript = scripts.find(s => s.includes("localStorage.getItem('lizi_ui_bg_mode_v1')"));
+assert(bootScript, 'Head theme boot script not found');
+function runBootTheme(storeVal, systemDark) {
+  const rootAttrs = {};
+  const rootStyle = {};
+  const meta = { content: '', setAttribute(k, v) { if (k === 'content') this.content = String(v); } };
+  const sb = {
+    localStorage: { getItem: () => storeVal },
+    document: {
+      documentElement: { setAttribute(k, v) { rootAttrs[k] = String(v); }, style: rootStyle },
+      querySelector: () => meta
+    },
+    window: { matchMedia: () => ({ matches: systemDark }) }
+  };
+  vm.createContext(sb);
+  vm.runInContext(bootScript, sb);
+  return { rootAttrs, rootStyle, meta };
+}
+let boot = runBootTheme('black', false);
+assert.deepStrictEqual(boot.rootAttrs, { 'data-bg-mode': 'black', 'data-theme': 'dark' });
+assert.strictEqual(boot.meta.content, '#000000');
+boot = runBootTheme('white', true);
+assert.deepStrictEqual(boot.rootAttrs, { 'data-bg-mode': 'white', 'data-theme': 'light' });
+assert.strictEqual(boot.meta.content, '#FFFFFF');
+boot = runBootTheme('follow', true);
+assert.deepStrictEqual(boot.rootAttrs, { 'data-bg-mode': 'follow', 'data-theme': 'dark' });
+assert.strictEqual(boot.rootStyle.colorScheme, 'dark');
+boot = runBootTheme('follow', false);
+assert.deepStrictEqual(boot.rootAttrs, { 'data-bg-mode': 'follow', 'data-theme': 'light' });
+
+// 设置页入口：三个选项与事件委托均已接入
+assert(html.includes('id="bgSettingCard"'), '背景设置卡片缺失');
+assert(html.includes("case 'set-bg-mode': uiSetBgMode(el.dataset.mode || 'follow');"));
+assert.strictEqual((html.match(/data-action="set-bg-mode"/g) || []).length, 1, '背景选项通过同一模板渲染');
+['follow', 'white', 'black'].forEach(mode => {
+  assert(html.includes("['" + mode + "'"), '缺少背景模式选项 ' + mode);
+});
+assert(html.includes('data-mode="\' + mode + \'"'), '背景按钮缺少 data-mode');
+
+
+// 跟随系统实时切换：matchMedia 监听与 Android 配置变化回调
+let systemMatches = false;
+let systemListener = null;
+themeStore.lizi_ui_bg_mode_v1 = 'follow';
+themeSandbox.window.LizhiNative = null;
+themeSandbox.window.matchMedia = () => ({
+  matches: systemMatches,
+  addEventListener(type, fn) { if (type === 'change') systemListener = fn; },
+  addListener(fn) { if (!systemListener) systemListener = fn; }
+});
+vm.runInContext(extractFunction(appScript, 'uiBindSystemTheme') + '\nuiBindSystemTheme();', themeSandbox);
+assert.strictEqual(typeof systemListener, 'function', '应监听系统深浅色变化');
+systemMatches = true;
+systemListener();
+assert.strictEqual(themeRoot.attrs['data-theme'], 'dark', '跟随系统应实时切到深色');
+systemMatches = false;
+systemListener();
+assert.strictEqual(themeRoot.attrs['data-theme'], 'light', '跟随系统应实时切回浅色');
+const nativeThemeCallbackLine = appScript.split('\n').find(l => l.includes('window.__liziSystemThemeChanged = function'));
+assert(nativeThemeCallbackLine, '缺少 Android 系统主题变化回调');
+vm.runInContext(nativeThemeCallbackLine, themeSandbox);
+systemMatches = true;
+themeSandbox.window.__liziSystemThemeChanged();
+assert.strictEqual(themeRoot.attrs['data-theme'], 'dark', 'Android onConfigurationChanged 回调应刷新主题');
+themeStore.lizi_ui_bg_mode_v1 = 'white';
+systemMatches = false;
+themeSandbox.applyUiTheme();
+systemMatches = true;
+themeSandbox.window.__liziSystemThemeChanged();
+assert.strictEqual(themeRoot.attrs['data-theme'], 'light', '纯白模式不应被系统深色切换覆盖');
+themeSandbox.window.LizhiNative = savedNativeBridge;
+themeSandbox.window.matchMedia = () => ({ matches: false, addEventListener() {}, addListener() {} });
+
+// 深色覆盖回归：审核发现的浅色残留关键选择器必须保留深色规则
+const darkThemeCss = html.slice(html.indexOf('html[data-theme="dark"]'));
+['.pop-insight', '.pick-btn.primary', '.ocr-illus', '.ocr-tips', '.donut-bg', '.home-edit-sheet',
+ '.detail-close', '.cat-emoji-btn', '.saved-card button', '.dup-badge', '.xfer-hint', '.hm-head-right button.unrecord',
+ '.pr-ico.today', '.bh-deco', '.ticket-item', '.lc-axis', '.btn.ghost', '.batch-card.saved'
+].forEach(sel => {
+  assert(darkThemeCss.includes(sel), '缺少深色覆盖: ' + sel);
+});
+
 console.log('HTML data-loss regression checks passed');

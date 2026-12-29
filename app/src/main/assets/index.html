@@ -4,6 +4,22 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#F5F6F8">
+<script>
+(function(){
+  var pref = 'follow';
+  try { var v = localStorage.getItem('lizi_ui_bg_mode_v1'); if (v === 'follow' || v === 'white' || v === 'black') pref = v; } catch (e) {}
+  var dark = pref === 'black';
+  if (pref === 'follow') {
+    try { dark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches); } catch (e) { dark = false; }
+  }
+  var root = document.documentElement;
+  root.setAttribute('data-bg-mode', pref);
+  root.setAttribute('data-theme', dark ? 'dark' : 'light');
+  root.style.colorScheme = dark ? 'dark' : 'light';
+  var meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', dark ? '#000000' : '#FFFFFF');
+})();
+</script>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <title>栗子记账 · 图片识别记账本</title>
@@ -1091,6 +1107,323 @@ select.tool-input{appearance:none;-webkit-appearance:none;background:#FAFBFD;}
 .api-route small{color:var(--sub);margin-left:auto;white-space:nowrap;font-size:11px;flex-shrink:0;}
 .api-method{font-size:10px;font-weight:700;padding:1px 6px;border-radius:6px;background:var(--primary-soft);color:var(--primary);flex-shrink:0;}
 .api-pre{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;line-height:1.55;background:#F6F7FA;border-radius:10px;padding:10px;margin:0 0 8px;white-space:pre-wrap;word-break:break-all;}
+
+/* ============ 全局背景设置：纯白 / 纯黑 / 跟随系统 ============ */
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;}
+.bg-mode-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;}
+.bg-mode-btn{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:76px;padding:10px 4px;border-radius:14px;border:1.5px solid var(--line);background:var(--bg);color:var(--sub);font-size:12.5px;font-weight:600;transition:border-color .15s,background .15s,color .15s;}
+.bg-mode-btn .bg-mode-ico{font-size:21px;line-height:1;}
+.bg-mode-btn.active{border-color:var(--primary);background:var(--primary-soft);color:var(--primary);font-weight:700;}
+.bg-mode-btn:active{opacity:.75;}
+
+html[data-theme="light"]{color-scheme:light;--bg:#FFFFFF;}
+html[data-theme="light"] body{background:#FFFFFF;}
+html[data-theme="light"] #app{box-shadow:0 0 60px rgba(31,45,80,.04);}
+html[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:#000000; --card:#141518; --text:#F4F5F7; --sub:#9AA2B0; --line:#2A2D34;
+  --primary:#F09A5E; --primary-2:#F4A970; --primary-soft:#2D1E13;
+  --green:#3BD68F; --green-soft:#0F2A1E; --red:#FF6B70; --red-soft:#30181A;
+  --amber:#FFB454; --text-2:#C7CCD6; --surface-2:#1A1C21; --surface-3:#22252B;
+}
+html[data-theme="dark"] body{background:#000000;}
+html[data-theme="dark"] #app{background:#000000;box-shadow:none;}
+html[data-theme="dark"] .layer{background:rgba(0,0,0,.66);}
+html[data-theme="dark"] .tabbar{background:rgba(18,19,22,.95);box-shadow:0 -4px 18px rgba(0,0,0,.45);}
+html[data-theme="dark"] .tab-add-circle{border-color:#000000;}
+html[data-theme="dark"] .m-arrow,
+html[data-theme="dark"] .ocr-entry,
+html[data-theme="dark"] .day-group,
+html[data-theme="dark"] .empty .em-ico,
+html[data-theme="dark"] .period-nav button,
+html[data-theme="dark"] .r-card,
+html[data-theme="dark"] .copy-btn,
+html[data-theme="dark"] .me-card,
+html[data-theme="dark"] .meta-pill,
+html[data-theme="dark"] .key,
+html[data-theme="dark"] .pick-btn,
+html[data-theme="dark"] .ocr-tips,
+html[data-theme="dark"] .ocr-prog-card,
+html[data-theme="dark"] .btn.ghost,
+html[data-theme="dark"] .ocr-summary,
+html[data-theme="dark"] .form-card,
+html[data-theme="dark"] .ocr-raw,
+html[data-theme="dark"] .batch-work-box,
+html[data-theme="dark"] .batch-work-list,
+html[data-theme="dark"] .batch-summary,
+html[data-theme="dark"] .batch-card,
+html[data-theme="dark"] .batch-edit-bar,
+html[data-theme="dark"] .pop-card,
+html[data-theme="dark"] .pay-box,
+html[data-theme="dark"] .card-pop,
+html[data-theme="dark"] .excel-pop,
+html[data-theme="dark"] .dup-group,
+html[data-theme="dark"] .xfer-block,
+html[data-theme="dark"] .detail-pop,
+html[data-theme="dark"] .h-card,
+html[data-theme="dark"] .home-customize button,
+html[data-theme="dark"] .he-card,
+html[data-theme="dark"] .he-add-btn,
+html[data-theme="dark"] .he-nav-card,
+html[data-theme="dark"] .home-add-sheet,
+html[data-theme="dark"] .budget-editor,
+html[data-theme="dark"] .tool-card,
+html[data-theme="dark"] .tool-btn.danger-outline,
+html[data-theme="dark"] .home-icon-btn,
+html[data-theme="dark"] .tpl-quick-chip,
+html[data-theme="dark"] .ledger-empty .em-ico,
+html[data-theme="dark"] .aa-check,
+html[data-theme="dark"] .aa-preview,
+html[data-theme="dark"] .cat-cell,
+html[data-theme="dark"] .home-date,
+html[data-theme="dark"] .hb-ico,
+html[data-theme="dark"] .ticket-card{background:var(--card);}
+html[data-theme="dark"] .chip,
+html[data-theme="dark"] .seg,
+html[data-theme="dark"] .seg.small,
+html[data-theme="dark"] .type-switch,
+html[data-theme="dark"] .keypad,
+html[data-theme="dark"] .ocr-shot,
+html[data-theme="dark"] .ocr-preview-single,
+html[data-theme="dark"] .pchip,
+html[data-theme="dark"] .tool-btn,
+html[data-theme="dark"] .tool-mini,
+html[data-theme="dark"] .cal-nav button,
+html[data-theme="dark"] .switch-btn,
+html[data-theme="dark"] .rec-badge.off,
+html[data-theme="dark"] .tpl-chip,
+html[data-theme="dark"] .saved-card,
+html[data-theme="dark"] .detail-sum>div,
+html[data-theme="dark"] .excel-stats>div,
+html[data-theme="dark"] .debt-sum-grid>div,
+html[data-theme="dark"] .debt-ico,
+html[data-theme="dark"] .debt-progress,
+html[data-theme="dark"] .savings-bar,
+html[data-theme="dark"] .webdav-status,
+html[data-theme="dark"] .api-pre,
+html[data-theme="dark"] .cloud-pill,
+html[data-theme="dark"] .he-drag,
+html[data-theme="dark"] .ha-head button,
+html[data-theme="dark"] .hm-cal-cell,
+html[data-theme="dark"] .hm-budget-progress,
+html[data-theme="dark"] .hc-bar,
+html[data-theme="dark"] .ocr-bar,
+html[data-theme="dark"] .ocr-summary img,
+html[data-theme="dark"] .bw-overall-bar,
+html[data-theme="dark"] .bw-thumb,
+html[data-theme="dark"] .bw-bar,
+html[data-theme="dark"] .batch-card .bc-thumb,
+html[data-theme="dark"] .ocr-raw pre,
+html[data-theme="dark"] .pop-cat-row .pc-bar,
+html[data-theme="dark"] .pay-main .cr-bar,
+html[data-theme="dark"] .pop-pay-main .pp-bar,
+html[data-theme="dark"] .cr-bar,
+html[data-theme="dark"] .cat-cell.small,
+html[data-theme="dark"] .cal-cell,
+html[data-theme="dark"] .cal-sum>div,
+html[data-theme="dark"] .debt-pay-form,
+html[data-theme="dark"] .batch-card.skipped,
+html[data-theme="dark"] .bc-badge.skipped,
+html[data-theme="dark"] .home-edit-sheet{background:var(--surface-2);}
+html[data-theme="dark"] .budget-edit input,
+html[data-theme="dark"] .form-row.two input,
+html[data-theme="dark"] .card-pop input,
+html[data-theme="dark"] .cloud-field input,
+html[data-theme="dark"] .tool-input,
+html[data-theme="dark"] select.tool-input,
+html[data-theme="dark"] .be-row input,
+html[data-theme="dark"] .add-note-row input{background:#1B1D22;color:var(--text);border-color:var(--line);}
+html[data-theme="dark"] .budget-edit input:focus,
+html[data-theme="dark"] .card-pop input:focus,
+html[data-theme="dark"] .cloud-field input:focus,
+html[data-theme="dark"] .tool-input:focus,
+html[data-theme="dark"] .be-row input:focus{background:#25282F;}
+html[data-theme="dark"] .chip.active,
+html[data-theme="dark"] .seg button.active,
+html[data-theme="dark"] .type-switch button.active{background:#2C2F36;color:var(--primary);}
+html[data-theme="dark"] .type-switch button.active{color:var(--text);}
+html[data-theme="dark"] .ocr-entry,
+html[data-theme="dark"] .day-group,
+html[data-theme="dark"] .r-card,
+html[data-theme="dark"] .me-card,
+html[data-theme="dark"] .h-card,
+html[data-theme="dark"] .he-card,
+html[data-theme="dark"] .he-nav-card,
+html[data-theme="dark"] .tool-card,
+html[data-theme="dark"] .batch-card,
+html[data-theme="dark"] .pop-card,
+html[data-theme="dark"] .card-pop,
+html[data-theme="dark"] .excel-pop,
+html[data-theme="dark"] .detail-pop,
+html[data-theme="dark"] .ticket-card{box-shadow:none;border-color:var(--line);}
+html[data-theme="dark"] .ocr-entry{border-color:#6B4B34;}
+html[data-theme="dark"] .ocr-entry:active,
+html[data-theme="dark"] .copy-btn:active,
+html[data-theme="dark"] .home-customize button:active,
+html[data-theme="dark"] .pick-btn:active,
+html[data-theme="dark"] .cloud-retry-btn:active,
+html[data-theme="dark"] .cat-emoji-btn.active,
+html[data-theme="dark"] .cal-cell.selected,
+html[data-theme="dark"] .cal-cell.has-exp,
+html[data-theme="dark"] .hm-cal-cell.has,
+html[data-theme="dark"] .hm-cal-cell.today,
+html[data-theme="dark"] .ledger-row.active,
+html[data-theme="dark"] .be-row input,
+html[data-theme="dark"] .account-note,
+html[data-theme="dark"] .backup-pending,
+html[data-theme="dark"] .he-ico,
+html[data-theme="dark"] .ha-ico,
+html[data-theme="dark"] .tool-btn.ghost,
+html[data-theme="dark"] .cloud-retry-btn,
+html[data-theme="dark"] .xfer-hint,
+html[data-theme="dark"] .ticket-card,
+html[data-theme="dark"] .batch-card.warn{background:#251B13;border-color:#46311F;}
+html[data-theme="dark"] .excel-warn,
+html[data-theme="dark"] .dup-hint,
+html[data-theme="dark"] .dup-all-btn,
+html[data-theme="dark"] .cloud-note,
+html[data-theme="dark"] .cloud-warn,
+html[data-theme="dark"] .cal-cell.near,
+html[data-theme="dark"] .bc-badge.dup{background:#2E2412;border-color:#4C3A1C;color:#F4C36C;}
+html[data-theme="dark"] .cal-cell.over,
+html[data-theme="dark"] .dup-item .di-del,
+html[data-theme="dark"] .tool-btn.danger,
+html[data-theme="dark"] .tool-mini.danger,
+html[data-theme="dark"] .batch-card.err{background:var(--red-soft);border-color:#4A2428;}
+html[data-theme="dark"] .dup-item.keep,
+html[data-theme="dark"] .dup-empty,
+html[data-theme="dark"] .dup-keep-tag,
+html[data-theme="dark"] .batch-card.saved,
+html[data-theme="dark"] .bc-badge.saved,
+html[data-theme="dark"] .ocr-tag.xls-tag{background:var(--green-soft);}
+html[data-theme="dark"] .aa-badge,
+html[data-theme="dark"] .aa-add-box{background:#1D1833;border-color:#342B61;}
+html[data-theme="dark"] .cloud-pill.on{background:#122033;color:#7DB2FF;}
+html[data-theme="dark"] .cat-cell.add-cat{background:#171A20;border-color:#3A4357;}
+html[data-theme="dark"] .hm-cal-cell.today{color:var(--primary);box-shadow:inset 0 0 0 1.5px #6B4A2F;}
+html[data-theme="dark"] .home-banner{background:#1F1913;border-color:#3A2B1F;}
+html[data-theme="dark"] .budget-hero{background:linear-gradient(135deg,#221A13 0%,#2B2118 55%,#33251A 100%);box-shadow:none;}
+html[data-theme="dark"] .bh-label,
+html[data-theme="dark"] .bh-sub,
+html[data-theme="dark"] .bh-foot{color:#BFA38C;}
+html[data-theme="dark"] .bh-amount{color:#F7EDE4;}
+html[data-theme="dark"] .bh-amount.over{color:#FF8A80;}
+html[data-theme="dark"] .bh-bar{background:rgba(255,255,255,.14);}
+html[data-theme="dark"] .cloud-switch{background:#3A3D45;}
+html[data-theme="dark"] .quick-item,
+html[data-theme="dark"] .bill-sub,
+html[data-theme="dark"] .bill-remark,
+html[data-theme="dark"] .insight-list p,
+html[data-theme="dark"] .guide li,
+html[data-theme="dark"] .ocr-tips li,
+html[data-theme="dark"] .ocr-summary p,
+html[data-theme="dark"] .ocr-raw pre,
+html[data-theme="dark"] .bw-name,
+html[data-theme="dark"] .bc-line,
+html[data-theme="dark"] .bc-err-actions button,
+html[data-theme="dark"] .pop-insight,
+html[data-theme="dark"] .pchip,
+html[data-theme="dark"] .pay-subrow,
+html[data-theme="dark"] .pay-subrow.strong .ps-name,
+html[data-theme="dark"] .pop-pay-sub,
+html[data-theme="dark"] .saved-card,
+html[data-theme="dark"] .detail-close,
+html[data-theme="dark"] .detail-row .dr-remark,
+html[data-theme="dark"] .cloud-foot,
+html[data-theme="dark"] .cloud-pill,
+html[data-theme="dark"] .home-date,
+html[data-theme="dark"] .pr-nums,
+html[data-theme="dark"] .recent-empty b,
+html[data-theme="dark"] .rr-amt.transfer,
+html[data-theme="dark"] .hm-month-row .m,
+html[data-theme="dark"] .home-customize button,
+html[data-theme="dark"] .he-back,
+html[data-theme="dark"] .he-num,
+html[data-theme="dark"] .he-drag,
+html[data-theme="dark"] .he-add-btn,
+html[data-theme="dark"] .he-nav-preview span,
+html[data-theme="dark"] .ha-head button,
+html[data-theme="dark"] .home-tabbar .tab-add,
+html[data-theme="dark"] .budget-editor label,
+html[data-theme="dark"] .account-note,
+html[data-theme="dark"] .tool-mini,
+html[data-theme="dark"] .savings-foot,
+html[data-theme="dark"] .sr-mid .sr-remark,
+html[data-theme="dark"] .webdav-status,
+html[data-theme="dark"] .cal-nav button,
+html[data-theme="dark"] .cal-cell .cal-day,
+html[data-theme="dark"] .aa-preview-line,
+html[data-theme="dark"] .hm-cal-cell,
+html[data-theme="dark"] .bill-amt.transfer{color:var(--text-2);}
+html[data-theme="dark"] .hm-head-right b,
+html[data-theme="dark"] .pr-nums .exp b,
+html[data-theme="dark"] .acc-right small.minus,
+html[data-theme="dark"] .debt-rem.pay,
+html[data-theme="dark"] .debt-sum-grid b.pay,
+html[data-theme="dark"] .hm-month-row .vals .exp{color:#55D6CB;}
+html[data-theme="dark"] .rr-amt.expense{color:#55D6CB;}
+html[data-theme="dark"] .pr-nums .inc b,
+html[data-theme="dark"] .rr-amt.income,
+html[data-theme="dark"] .hm-month-row .vals .inc{color:#FF8B7E;}
+html[data-theme="dark"] .hm-budget-set{color:var(--primary);}
+html[data-theme="dark"] .tool-btn.ghost{color:var(--primary);}
+html[data-theme="dark"] .pdf-pw-input{background:#241A12;color:#F4E4D4;border-color:#4A3424;}
+html[data-theme="dark"] .cloud-field label small{color:var(--sub);}
+html[data-theme="dark"] .recent-empty .re-ico{background:radial-gradient(circle at 35% 30%,#24262C,#17191D);box-shadow:none;}
+html[data-theme="dark"] .recent-empty b,
+html[data-theme="dark"] .recent-empty small{color:var(--text-2);}
+/* 审核补充：弹层/图表/状态细节 */
+html[data-theme="dark"] .home-edit-sheet{background:#000000;}
+html[data-theme="dark"] .bill-item:active{background:var(--surface-3);}
+html[data-theme="dark"] .delta.flat{background:var(--surface-3);}
+html[data-theme="dark"] .delta.up{color:var(--red);}
+html[data-theme="dark"] .delta.down{color:var(--green);}
+html[data-theme="dark"] .ocr-illus{background:linear-gradient(135deg,#2D1E13,#201B2E);box-shadow:none;}
+html[data-theme="dark"] .pick-btn.primary{background:linear-gradient(180deg,#1A1C21,#18191D);border-color:#6B4B34;}
+html[data-theme="dark"] .ocr-tag.xls-tag{color:var(--green);}
+html[data-theme="dark"] .ocr-tag.bank-tag{color:#F4C36C;background:#2E2412;}
+html[data-theme="dark"] .ocr-summary .ocr-ok{color:#3BD68F;}
+html[data-theme="dark"] .saved-card button{background:var(--surface-3);color:var(--sub);}
+html[data-theme="dark"] .dup-badge{background:#2E2412;color:#F4C36C;}
+html[data-theme="dark"] .pay-tag.xfer-tag{background:#1B2433;color:#9FB7E8;}
+html[data-theme="dark"] .xfer-hint{color:var(--primary);}
+html[data-theme="dark"] .cat-emoji-btn,
+html[data-theme="dark"] .cat-restore-btn,
+html[data-theme="dark"] .cat-name-preview,
+html[data-theme="dark"] .detail-close,
+html[data-theme="dark"] .budget-cat-row .bc-b{background:var(--surface-2);}
+html[data-theme="dark"] .bc-badge.miss{background:var(--red-soft);color:var(--red);}
+html[data-theme="dark"] .bc-badge.saved{color:var(--green);}
+html[data-theme="dark"] .dup-empty,
+html[data-theme="dark"] .dup-keep-tag{color:var(--green);}
+html[data-theme="dark"] .hm-head-right button.unrecord{background:var(--primary-soft);color:var(--primary);}
+html[data-theme="dark"] .pr-ico.today{background:#12291F;}
+html[data-theme="dark"] .pr-ico.week{background:#152238;}
+html[data-theme="dark"] .pr-ico.month{background:#2B2314;}
+html[data-theme="dark"] .pr-ico.year{background:#2B1C12;}
+html[data-theme="dark"] .q-purple{background:#241F38;}
+html[data-theme="dark"] .q-orange{background:#2D1E13;}
+html[data-theme="dark"] .q-green{background:#12291F;}
+html[data-theme="dark"] .q-lime{background:#222A16;}
+html[data-theme="dark"] .q-blue{background:#152238;}
+html[data-theme="dark"] .budget-hero .bh-deco{background:rgba(255,255,255,.07);}
+html[data-theme="dark"] .budget-hero .bh-deco.b2{background:rgba(255,255,255,.05);}
+html[data-theme="dark"] .ticket-item{border-bottom-color:#3A2B1F;}
+html[data-theme="dark"] .ticket-foot{border-top-color:#3A2B1F;}
+html[data-theme="dark"] .tpl-quick-chip{border-color:var(--line);}
+html[data-theme="dark"] .lc-axis{fill:var(--sub);}
+html[data-theme="dark"] .lc-grid{stroke:#2A2D34;}
+html[data-theme="dark"] .lc-dot{fill:var(--card);}
+html[data-theme="dark"] .lc-dot-hi{stroke:var(--card);}
+html[data-theme="dark"] .lc-hi-label{fill:#F4A970;}
+html[data-theme="dark"] .donut-bg{stroke:#2A2D34;}
+html[data-theme="dark"] .pop-insight{background:var(--surface-2);color:var(--text-2);}
+html[data-theme="dark"] .btn.ghost{box-shadow:none;border:1px solid var(--line);}
+html[data-theme="dark"] .batch-card.saved{border-color:#1E4D36;}
+html[data-theme="dark"] .batch-card.skipped{border-color:var(--line);}
+html[data-theme="dark"] .tool-btn.danger-outline{border-color:#5A2A2D;}
+html[data-theme="dark"] .aa-check{border-color:#342B61;}
+html[data-theme="dark"] .api-dot{background:#3A3D45;}
 </style>
 </head>
 <body>
@@ -1962,6 +2295,53 @@ function guessCategory(text, type){
 
 /* ---------------- 状态 ---------------- */
 const STORE_KEY = 'lizi_ledger_v1';
+const UI_BG_MODE_KEY = 'lizi_ui_bg_mode_v1';
+const UI_BG_MODES = { follow: '跟随系统', white: '纯白', black: '纯黑' };
+function uiBgMode(){
+  try { const v = localStorage.getItem(UI_BG_MODE_KEY); return (v === 'follow' || v === 'white' || v === 'black') ? v : 'follow'; }
+  catch (e) { return 'follow'; }
+}
+function uiSystemDark(){
+  try { if (window.LizhiNative && typeof window.LizhiNative.isSystemDarkMode === 'function') return !!window.LizhiNative.isSystemDarkMode(); } catch (e) {}
+  try { return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches); } catch (e) { return false; }
+}
+function uiResolveTheme(pref, systemDark){
+  if (pref === 'black') return 'dark';
+  if (pref === 'white') return 'light';
+  return systemDark ? 'dark' : 'light';
+}
+function applyUiTheme(){
+  const pref = uiBgMode();
+  const resolved = uiResolveTheme(pref, uiSystemDark());
+  const dark = resolved === 'dark';
+  const root = document.documentElement;
+  root.setAttribute('data-bg-mode', pref);
+  root.setAttribute('data-theme', resolved);
+  root.style.colorScheme = resolved;
+  const tint = document.querySelector('meta[name="theme-color"]');
+  if (tint) tint.setAttribute('content', dark ? '#000000' : '#FFFFFF');
+  try { if (window.LizhiNative && typeof window.LizhiNative.setAppTheme === 'function') window.LizhiNative.setAppTheme(dark); } catch (e) {}
+  return resolved;
+}
+function uiSetBgMode(mode){
+  if (mode !== 'follow' && mode !== 'white' && mode !== 'black') return false;
+  try { localStorage.setItem(UI_BG_MODE_KEY, mode); }
+  catch (e) { toast('保存失败：设备存储空间不足，背景设置未保存'); return false; }
+  applyUiTheme();
+  if (typeof render === 'function') render();
+  toast('背景设置已切换为「' + UI_BG_MODES[mode] + '」');
+  return true;
+}
+function uiBindSystemTheme(){
+  try {
+    const mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+    if (!mq) return;
+    const onChange = function(){ if (uiBgMode() === 'follow') applyUiTheme(); };
+    if (typeof mq.addEventListener === 'function') mq.addEventListener('change', onChange);
+    else if (typeof mq.addListener === 'function') mq.addListener(onChange);
+  } catch (e) {}
+}
+window.__liziSystemThemeChanged = function(){ if (uiBgMode() === 'follow') applyUiTheme(); };
 const HOME_MODULES = [
   { id:'overview', icon:'🐷', name:'收支总览', desc:'大图卡片显示总支出、总收入和结余，可切换本月 / 本年' },
   { id:'periods', icon:'📅', name:'今天 / 本周 / 本月 / 本年', desc:'按时间维度汇总收入和支出，点开可看对应明细' },
@@ -2923,7 +3303,7 @@ function donutHTML(donutCats, total){
   const yuan = total / 100;
   const txt = yuan >= 10000 ? (yuan / 10000).toFixed(1) + '万' : Math.round(yuan).toLocaleString('en-US');
   return '<div class="donut-box"><svg viewBox="0 0 140 140" width="142" height="142">' +
-    '<circle cx="70" cy="70" r="' + R + '" fill="none" stroke="#EEF2F9" stroke-width="16"/>' + segs + '</svg>' +
+    '<circle class="donut-bg" cx="70" cy="70" r="' + R + '" fill="none" stroke="#EEF2F9" stroke-width="16"/>' + segs + '</svg>' +
     '<div class="donut-center"><span>总支出</span><b>¥' + txt + '</b></div></div>';
 }
 
@@ -3198,6 +3578,15 @@ function renderMe(){
   const cardsHtml = cards.length
     ? '<div class="saved-cards">' + cards.map(c => '<span class="saved-card"><span>💳 ' + esc(c) + '</span><button data-action="remove-card" data-card="' + esc(c) + '" aria-label="移除">×</button></span>').join('') + '</div>'
     : '<p class="hint">还没有保存的银行卡。记一笔时点「＋ 添加银行卡」，或图片识别 / Excel 导入识别到银行卡尾号后会自动记在这里。</p>';
+  const bgMode = uiBgMode();
+  const bgModeHtml = '<div class="bg-mode-grid">' +
+    [['follow', '📱', '跟随系统', '跟随手机系统自动切换'],
+     ['white', '☀️', '纯白', '始终使用纯白背景'],
+     ['black', '🌙', '纯黑', '始终使用纯黑背景']].map(([mode, icon, label, desc]) =>
+      '<button class="bg-mode-btn' + (bgMode === mode ? ' active' : '') + '" data-action="set-bg-mode" data-mode="' + mode + '" aria-pressed="' + (bgMode === mode) + '">' +
+        '<span class="bg-mode-ico">' + icon + '</span><span>' + label + '</span><span class="sr-only">' + desc + '</span>' +
+      '</button>').join('') +
+    '</div>';
   return '' +
   '<div class="page-head"><div class="brand-row"><div class="brand"><span class="logo">⚙️</span><h1>设置</h1></div></div></div>' +
   '<div class="me-body">' +
@@ -3209,6 +3598,11 @@ function renderMe(){
         '<div><b>' + days.size + '</b><span>记账天数</span></div>' +
       '</div>' +
       '<p class="hint" style="margin-top:10px">🔥 连续记账 ' + checkInStats().streak + ' 天 · 本月打卡 ' + checkInStats().monthDays + ' 天</p>' +
+    '</section>' +
+    '<section class="me-card" id="bgSettingCard">' +
+      '<div class="card-title"><span>背景设置</span><small style="font-weight:400;color:var(--sub);font-size:11.5px">全局设置 · 所有账本共用</small></div>' +
+      bgModeHtml +
+      '<p class="hint" style="margin-top:10px">选择后立即应用到整个应用；「跟随系统」会跟随手机的深色 / 浅色模式自动切换。</p>' +
     '</section>' +
     '<section class="me-card">' +
       '<div class="card-title"><span>常用银行卡</span><small style="font-weight:400;color:var(--sub);font-size:11.5px">' + (cards.length ? cards.length + ' 张' : '') + '</small></div>' +
@@ -10786,6 +11180,7 @@ document.addEventListener('click', function(e){
   if (!el) return;
   const act = el.dataset.action;
   switch (act) {
+    case 'set-bg-mode': uiSetBgMode(el.dataset.mode || 'follow'); break;
     case 'tool-open': openToolPage(el.dataset.tool || 'ledgers'); break;
     case 'tool-close': closeToolPage(); break;
     case 'ledger-tpl': toolState.ledgerTpl = el.dataset.tpl || 'daily'; renderToolPage(); break;
@@ -11016,6 +11411,8 @@ document.addEventListener('change', function(e){
 
 /* ---------------- 启动 ---------------- */
 upgradeLegacyCatIcons();
+applyUiTheme();
+uiBindSystemTheme();
 render();
 setTimeout(checkAutoReports, 500);
 
@@ -11119,7 +11516,11 @@ window.__lizi = {
   closeReportDetail: closeReportDetail,
   mergeRecordAsTransfer: mergeRecordAsTransfer,
   findTransferCover: findTransferCover,
-  getExcelDraft: function(){ return excelDraft; }
+  getExcelDraft: function(){ return excelDraft; },
+  uiBgMode: uiBgMode,
+  uiResolveTheme: uiResolveTheme,
+  applyUiTheme: applyUiTheme,
+  uiSetBgMode: uiSetBgMode
 };
 })();
 </script>
