@@ -990,7 +990,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String takeCloudResponse(String reqId) {
             if (reqId == null) return "";
-            String res = cloudResponses.remove(reqId);
+            String res = cloudResponses.take(reqId);
             return res == null ? "" : res;
         }
 
@@ -1146,7 +1146,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String takeWebdavResponse(String reqId) {
             if (reqId == null) return "";
-            String res = webdavResponses.remove(reqId);
+            String res = webdavResponses.take(reqId);
             return res == null ? "" : res;
         }
 
@@ -1163,7 +1163,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String takeFxResponse(String reqId) {
             if (reqId == null) return "";
-            String res = fxResponses.remove(reqId);
+            String res = fxResponses.take(reqId);
             return res == null ? "" : res;
         }
 
