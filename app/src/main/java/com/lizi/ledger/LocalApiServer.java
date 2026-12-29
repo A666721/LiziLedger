@@ -190,6 +190,29 @@ final class LocalApiServer {
                 }
             }
 
+            String path = target;
+            String query = "";
+            int q = target.indexOf('?');
+            if (q >= 0) {
+                path = target.substring(0, q);
+                query = target.substring(q + 1);
+            }
+
+            if (method.equals("OPTIONS")) { writeEmpty(out, 204); return; }
+
+            // Unauthenticated liveness probe only; contains no user data.
+            if (path.equals("/api/health") && method.equals("GET")) {
+                String health = "{\"ok\":true,\"app\":\"LiziLedger\",\"api\":1,\"version\":"
+                        + jsonQuote(safeVersion()) + "}";
+                writeJson(out, 200, health);
+                return;
+            }
+
+            if (!isAuthorized(headers, token)) {
+                writeJson(out, 401, error("unauthorized"));
+                return;
+            }
+
             int contentLength = 0;
             String cl = headers.get("content-length");
             if (cl != null) {
@@ -216,29 +239,6 @@ final class LocalApiServer {
                     return;
                 }
                 body = new String(buf, 0, read, StandardCharsets.UTF_8);
-            }
-
-            String path = target;
-            String query = "";
-            int q = target.indexOf('?');
-            if (q >= 0) {
-                path = target.substring(0, q);
-                query = target.substring(q + 1);
-            }
-
-            if (method.equals("OPTIONS")) { writeEmpty(out, 204); return; }
-
-            // Unauthenticated liveness probe only; contains no user data.
-            if (path.equals("/api/health") && method.equals("GET")) {
-                String health = "{\"ok\":true,\"app\":\"LiziLedger\",\"api\":1,\"version\":"
-                        + jsonQuote(safeVersion()) + "}";
-                writeJson(out, 200, health);
-                return;
-            }
-
-            if (!isAuthorized(headers, token)) {
-                writeJson(out, 401, error("unauthorized"));
-                return;
             }
 
             String js = "window.__liziApiHandle&&window.__liziApiHandle("
