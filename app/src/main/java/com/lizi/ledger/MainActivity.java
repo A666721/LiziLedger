@@ -475,10 +475,10 @@ public class MainActivity extends Activity {
                 try {
                     response = request.execute();
                     if (response == null || response.isEmpty()) {
-                        response = "{\\"ok\\":false,\\"error\\":\\"empty_response\\"}";
+                        response = "{\"ok\":false,\"error\":\"empty_response\"}";
                     }
                 } catch (Exception e) {
-                    response = "{\\"ok\\":false,\\"error\\":\\"request_failed\\"}";
+                    response = "{\"ok\":false,\"error\":\"request_failed\"}";
                 }
                 publishNetworkResponse(reqId, responses, callback, response);
             }
@@ -487,7 +487,7 @@ public class MainActivity extends Activity {
             networkExecutor.execute(task);
         } catch (RejectedExecutionException e) {
             publishNetworkResponse(reqId, responses, callback,
-                    "{\\"ok\\":false,\\"error\\":\\"busy\\"}");
+                    "{\"ok\":false,\"error\":\"busy\"}");
         }
     }
 
