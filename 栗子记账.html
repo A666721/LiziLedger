@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#F5F6F8">
 <script>
@@ -1959,6 +1960,9 @@ const IMPORT_LIMITS = Object.freeze({
   MAX_IMPORT_CUSTOM_CATS: 200,
   MAX_CSV_CHARS: 10 * 1024 * 1024,
   MAX_CSV_ROWS: 50000,
+  MAX_CSV_COLS: 64,
+  MAX_CSV_CELL_CHARS: 100000,
+  MAX_PDF_TEXT_ITEMS: 200000,
   MAX_XLSX_ENTRIES: 512,
   MAX_XLSX_UNCOMPRESSED_ENTRY: 32 * 1024 * 1024,
   MAX_XLSX_SHARED_STRINGS: 100000,
@@ -2322,6 +2326,51 @@ function guessCategory(text, type){
 
 /* ---------------- 状态 ---------------- */
 const STORE_KEY = 'lizi_ledger_v1';
+const CORRUPT_STORE_PREFIX = 'lizi_ledger_corrupt_';
+let corruptStateNotice = null;
+function mergeDeletedLedgerLists(lists){
+  const out = [], seen = {};
+  (lists || []).forEach(function(list){
+    sanitizeDeletedLedgersValue(list, 0).forEach(function(item){
+      if (!seen[item.id] && out.length < 100) { seen[item.id] = 1; out.push(item); }
+    });
+  });
+  return out;
+}
+function collectTopLevelDeletedLedgers(d, ledgers){
+  const lists = [d && d.deletedLedgers];
+  (ledgers || []).forEach(function(l){ lists.push(l && l.meta && l.meta.deletedLedgers); });
+  if (d && d.meta) lists.push(d.meta.deletedLedgers);
+  const bin = mergeDeletedLedgerLists(lists);
+  (ledgers || []).forEach(function(l){ if (l && l.meta) l.meta.deletedLedgers = []; });
+  return bin;
+}
+function deletedLedgerBin(){
+  if (!Array.isArray(state.deletedLedgers)) state.deletedLedgers = [];
+  const legacy = [];
+  (state.ledgers || []).forEach(function(l){
+    if (l && l.meta && Array.isArray(l.meta.deletedLedgers) && l.meta.deletedLedgers.length) {
+      legacy.push(l.meta.deletedLedgers);
+      l.meta.deletedLedgers = [];
+    }
+  });
+  if (state.meta && Array.isArray(state.meta.deletedLedgers) && state.meta.deletedLedgers.length) {
+    legacy.push(state.meta.deletedLedgers);
+    state.meta.deletedLedgers = [];
+  }
+  if (legacy.length) state.deletedLedgers = mergeDeletedLedgerLists([state.deletedLedgers].concat(legacy));
+  return state.deletedLedgers;
+}
+function quarantineCorruptState(raw){
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.indexOf(CORRUPT_STORE_PREFIX) === 0 && localStorage.getItem(k) === raw) return k;
+    }
+  } catch (e) {}
+  const key = CORRUPT_STORE_PREFIX + Date.now();
+  try { localStorage.setItem(key, raw); return key; } catch (e) { return ''; }
+}
 const UI_BG_MODE_KEY = 'lizi_ui_bg_mode_v1';
 const UI_BG_MODES = { follow: '跟随系统', white: '纯白', black: '纯黑' };
 function uiBgMode(){
@@ -2427,38 +2476,51 @@ const LEDGER_TEMPLATES = [
   ], income:[] } }
 ];
 function loadState(){
-  try {
-    const raw = localStorage.getItem(STORE_KEY);
-    if (raw) {
+  let raw = null;
+  try { raw = localStorage.getItem(STORE_KEY); } catch (e) { console.warn('load state failed', e); }
+  if (raw) {
+    try {
       const d = JSON.parse(raw);
-      if (d && Array.isArray(d.ledgers) && d.ledgers.length) {
+      if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('本地状态结构不正确');
+      if (Array.isArray(d.ledgers) && d.ledgers.length) {
         const ledgers = d.ledgers.map(function(x, idx){
           if (!x || typeof x !== 'object') return null;
           const id = String(x.id || ('l_' + idx + '_' + Date.now().toString(36)));
           const recs = Array.isArray(x.records) ? x.records.filter(function(r){ return r && r.id && typeof r.amount === 'number' && r.date; }) : [];
           return newLedgerObject(id, x.name || '未命名账本', x.icon || '📒', x.template || 'daily', recs, typeof x.budget === 'number' ? x.budget : 0, x.meta || {});
         }).filter(Boolean);
-        if (ledgers.length) {
-          const active = ledgers.find(function(l){ return l.id === d.activeLedgerId; }) || ledgers[0];
-          return { records: active.records, budget: active.budget, meta: active.meta, ledgers: ledgers, activeLedgerId: active.id };
-        }
+        if (!ledgers.length) throw new Error('本地状态结构不正确');
+        const active = ledgers.find(function(l){ return l.id === d.activeLedgerId; }) || ledgers[0];
+        return { records: active.records, budget: active.budget, meta: active.meta, ledgers: ledgers, activeLedgerId: active.id, deletedLedgers: collectTopLevelDeletedLedgers(d, ledgers) };
+      }
+      if (!Array.isArray(d.records) && !(d.meta && typeof d.meta === 'object' && !Array.isArray(d.meta))) {
+        throw new Error('本地状态结构不正确');
       }
       const meta = normalizeMetaObject((d && d.meta && typeof d.meta === 'object') ? d.meta : {});
       const recs = (d && Array.isArray(d.records)) ? d.records.filter(function(r){ return r && r.id && typeof r.amount === 'number' && r.date; }) : [];
       const budget = (d && typeof d.budget === 'number') ? d.budget : 0;
       const ledger = newLedgerObject('l_daily', '日常账本', '🏠', 'daily', recs, budget, meta);
-      return { records: ledger.records, budget: ledger.budget, meta: ledger.meta, ledgers: [ledger], activeLedgerId: ledger.id };
+      return { records: ledger.records, budget: ledger.budget, meta: ledger.meta, ledgers: [ledger], activeLedgerId: ledger.id, deletedLedgers: collectTopLevelDeletedLedgers(d, [ledger]) };
+    } catch (e) {
+      console.warn('load state failed', e);
+      const key = quarantineCorruptState(raw);
+      corruptStateNotice = { key: key, quarantined: !!key };
     }
-  } catch (e) { console.warn('load state failed', e); }
+  }
   const meta = normalizeMetaObject({});
   const ledger = newLedgerObject('l_daily', '日常账本', '🏠', 'daily', [], 0, meta);
-  return { records: ledger.records, budget: ledger.budget, meta: ledger.meta, ledgers: [ledger], activeLedgerId: ledger.id };
+  return { records: ledger.records, budget: ledger.budget, meta: ledger.meta, ledgers: [ledger], activeLedgerId: ledger.id, deletedLedgers: [] };
 }
 let state = loadState();
 function save(opts){
+  if (corruptStateNotice && !corruptStateNotice.quarantined) {
+    if (!opts || !opts.silent) toast('本地数据已损坏且未能隔离备份，已暂停保存以防覆盖原始数据，请释放存储空间后重启应用', 5200);
+    return false;
+  }
   try {
     syncActiveLedgerSnapshot();
-    localStorage.setItem(STORE_KEY, JSON.stringify({ version: 4, records: state.records, budget: state.budget, meta: state.meta, activeLedgerId: state.activeLedgerId, ledgers: state.ledgers }));
+    const bin = deletedLedgerBin();
+    localStorage.setItem(STORE_KEY, JSON.stringify({ version: 4, records: state.records, budget: state.budget, meta: state.meta, activeLedgerId: state.activeLedgerId, ledgers: state.ledgers, deletedLedgers: bin }));
   }
   catch (e) {
     console.warn(e);
@@ -2484,6 +2546,11 @@ function commitStateChange(mutator){
     try { toast('操作失败，已恢复原状态'); } catch (_) {}
   }
   restoreStateSnapshot(snap);
+  return false;
+}
+function saveOrRollback(rollback){
+  if (save()) return true;
+  if (typeof rollback === 'function') { try { rollback(); } catch (e) { console.warn(e); } }
   return false;
 }
 let toastTimer = null;
@@ -6270,25 +6337,32 @@ function decodeBytes(buf){
 }
 function parseCSVText(text){
   const s = String(text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  if (s.length > IMPORT_LIMITS.MAX_CSV_CHARS) throw new Error('CSV 内容过大（最多 10MB），请拆分后再导入');
+  if (s.length > IMPORT_LIMITS.MAX_CSV_CHARS) throw new Error('CSV 内容过大，已取消导入');
   const rows = []; let row = [], cur = '', inQ = false;
+  const maxCols = IMPORT_LIMITS.MAX_CSV_COLS || 64;
+  const maxCell = IMPORT_LIMITS.MAX_CSV_CELL_CHARS || 100000;
+  const maxRows = IMPORT_LIMITS.MAX_CSV_ROWS || 50000;
+  function pushRow(){
+    if (row.some(function(c){ return c.length > maxCell; })) throw new Error('表格单元格内容过长，已取消导入');
+    if (row.length > maxCols) throw new Error('表格列数过多（最多 ' + maxCols + ' 列），已取消导入');
+    rows.push(row);
+    if (rows.length > maxRows) throw new Error('CSV 行数过多（最多 50000 行），请拆分后再导入');
+  }
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
+    if (cur.length > maxCell) throw new Error('表格单元格内容过长，已取消导入');
     if (inQ) {
       if (ch === '"') { if (s[i + 1] === '"') { cur += '"'; i++; } else inQ = false; }
       else cur += ch;
     } else if (ch === '"') inQ = true;
-    else if (ch === ',') { row.push(cur); cur = ''; }
-    else if (ch === '\n') {
-      row.push(cur); cur = ''; rows.push(row); row = [];
-      if (rows.length > IMPORT_LIMITS.MAX_CSV_ROWS) throw new Error('CSV 行数过多（最多 50000 行），请拆分后再导入');
+    else if (ch === ',') {
+      if (row.length >= maxCols) throw new Error('表格列数过多（最多 ' + maxCols + ' 列），已取消导入');
+      row.push(cur); cur = '';
     }
+    else if (ch === '\n') { row.push(cur); cur = ''; pushRow(); row = []; }
     else cur += ch;
   }
-  if (cur !== '' || row.length) {
-    row.push(cur); rows.push(row);
-    if (rows.length > IMPORT_LIMITS.MAX_CSV_ROWS) throw new Error('CSV 行数过多（最多 50000 行），请拆分后再导入');
-  }
+  if (cur !== '' || row.length) { row.push(cur); pushRow(); }
   return rows;
 }
 async function inflateRaw(u8, maxBytes){
@@ -6349,6 +6423,7 @@ async function unzipXlsx(buf){
   if (count > IMPORT_LIMITS.MAX_XLSX_ENTRIES) throw new Error('Excel 内部条目过多，已取消导入');
   let off = dv.getUint32(eocd + 16, true);
   const files = Object.create(null);
+  let declaredTotal = 0;
   for (let n = 0; n < count; n++) {
     if (off + 46 > u8.length || dv.getUint32(off, true) !== 0x02014b50) throw new Error('Excel 文件目录损坏，已取消导入');
     const method = dv.getUint16(off + 10, true);
@@ -6364,11 +6439,14 @@ async function unzipXlsx(buf){
       throw new Error('Excel 内部路径不安全，已取消导入');
     }
     if (uncompSize > IMPORT_LIMITS.MAX_XLSX_UNCOMPRESSED_ENTRY) throw new Error('Excel 单个内部文件过大，已取消导入');
+    declaredTotal += uncompSize;
+    if (declaredTotal > IMPORT_LIMITS.MAX_UNZIP_BYTES) throw new Error('Excel 解压后内容过大，已取消导入');
     if (!Object.prototype.hasOwnProperty.call(files, rawName)) {
       files[rawName] = { method: method, compSize: compSize, uncompSize: uncompSize, localOff: localOff };
     }
     off += 46 + nameLen + extraLen + cmtLen;
   }
+  let actualTotal = 0;
   async function readEntry(name){
     if (!Object.prototype.hasOwnProperty.call(files, name)) return null;
     const f = files[name];
@@ -6378,13 +6456,17 @@ async function unzipXlsx(buf){
     const start = lo + 30 + nl + el;
     if (start < 0 || start + f.compSize > u8.length) throw new Error('Excel 文件内容损坏，已取消导入');
     const raw = u8.subarray(start, start + f.compSize);
+    const budget = Math.min(IMPORT_LIMITS.MAX_XLSX_UNCOMPRESSED_ENTRY, IMPORT_LIMITS.MAX_UNZIP_BYTES - actualTotal);
+    if (budget <= 0) throw new Error('Excel 解压后内容过大，已取消导入');
     let data;
     if (f.method === 0) {
-      if (raw.byteLength > IMPORT_LIMITS.MAX_XLSX_UNCOMPRESSED_ENTRY) throw new Error('Excel 内部文件过大，已取消导入');
+      if (raw.byteLength > budget) throw new Error('Excel 内部文件过大，已取消导入');
       data = raw;
     } else if (f.method === 8) {
-      data = await inflateRaw(raw, IMPORT_LIMITS.MAX_XLSX_UNCOMPRESSED_ENTRY);
+      data = await inflateRaw(raw, budget);
     } else throw new Error('Excel 使用了不支持的压缩格式');
+    actualTotal += data.length;
+    if (actualTotal > IMPORT_LIMITS.MAX_UNZIP_BYTES) throw new Error('Excel 解压后内容过大，已取消导入');
     return new TextDecoder('utf-8').decode(data);
   }
   return { files: files, readEntry: readEntry };
@@ -6433,7 +6515,8 @@ async function sheetRowsFromXlsx(buf){
       const colL = (ref.match(/^[A-Z]+/) || ['A'])[0];
       let ci = 0; for (let i = 0; i < colL.length; i++) ci = ci * 26 + (colL.charCodeAt(i) - 64);
       ci -= 1;
-      if (!Number.isInteger(ci) || ci < 0 || ci > 16383) continue;
+      if (!Number.isInteger(ci) || ci < 0) continue;
+      if (ci >= (IMPORT_LIMITS.MAX_CSV_COLS || 64)) throw new Error('表格列数过多（最多 ' + (IMPORT_LIMITS.MAX_CSV_COLS || 64) + ' 列），已取消导入');
       const t = cEl.getAttribute('t') || '';
       let v = '';
       if (t === 's') {
@@ -6447,7 +6530,7 @@ async function sheetRowsFromXlsx(buf){
         const vEl = cEl.getElementsByTagName('v')[0];
         v = vEl ? (vEl.textContent || '') : '';
       }
-      if (v.length > 200000) throw new Error('Excel 单元格内容过大，已取消导入');
+      if (v.length > (IMPORT_LIMITS.MAX_CSV_CELL_CHARS || 100000)) throw new Error('表格单元格内容过长，已取消导入');
       arr[ci] = v;
     }
     for (let i = 0; i < arr.length; i++) if (arr[i] == null) arr[i] = '';
@@ -6861,11 +6944,14 @@ async function parsePdfBankFile(bytes, password){
   }
   const txns = [];
   let metaText = '';
+  let textItemTotal = 0;
   try {
   for (let pno = 1; pno <= pdf.numPages; pno++) {
     const page = await pdf.getPage(pno);
     const viewport = page.getViewport({ scale: 1 });
     const tc = await page.getTextContent();
+    textItemTotal += (tc.items || []).length;
+    if (textItemTotal > IMPORT_LIMITS.MAX_PDF_TEXT_ITEMS) throw new Error('PDF 文本内容过多，已取消导入');
     const pItems = pdfDisplayItems(tc.items, viewport);
     const lines = pdfGroupLines(pItems);
     let hi = -1, cols = null;
@@ -7069,6 +7155,7 @@ async function handleExcelFile(file){
       return;
     }
     const buf = await file.arrayBuffer();
+    if (buf.byteLength > IMPORT_LIMITS.MAX_IMPORT_FILE_BYTES) throw new Error('文件太大（超过 20MB），已取消导入');
     const bytes = new Uint8Array(buf);
     // PDF 银行流水（支持有打开密码的 PDF：需要时弹出密码输入框）
     if (bytes.length >= 4 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) {
@@ -8206,21 +8293,22 @@ function ledgerById(id){
   return (state.ledgers || []).find(function(l){ return l && l.id === id; }) || null;
 }
 
-function switchLedger(id){
+function switchLedger(id, opts){
   if (!ledgerById(id)) return false;
-  if (!save()) return false;
-  const snap = deepClone(state);
+  if (state.activeLedgerId === id) { closeToolPage(); render(); return true; }
+  if (!(opts && opts.skipInitialSave) && !save()) { renderToolPage(); render(); return false; }
+  const prevActiveId = state.activeLedgerId;
   state.activeLedgerId = id;
   syncStateFromActiveLedger();
+  if (!save()) {
+    state.activeLedgerId = prevActiveId;
+    syncStateFromActiveLedger();
+    renderToolPage(); render();
+    return false;
+  }
   ui.tab = 'bills';
   ui.billMonth = monthKeyOf(new Date());
   ui.billFilter = 'all';
-  if (!save()) {
-    restoreStateSnapshot(snap);
-    renderToolPage();
-    render();
-    return false;
-  }
   closeToolPage();
   rescheduleLedgerReminders();
   render();
@@ -8244,42 +8332,39 @@ function createLedger(name, templateId){
     lastPay: state.meta.lastPay,
     lastPayAcct: state.meta.lastPayAcct
   });
-  if (!save()) return false;
-  const snap = deepClone(state);
   const ledger = newLedgerObject('l_' + uid(), nm, tpl.icon, tpl.id, [], 0, meta);
   state.ledgers.push(ledger);
-  if (!switchLedger(ledger.id)) {
-    restoreStateSnapshot(snap);
-    try { save({ silent: true }); } catch (e) {}
-    renderToolPage();
-    render();
-    return false;
+  const ok = switchLedger(ledger.id, { skipInitialSave: true });
+  if (!ok) {
+    state.ledgers = state.ledgers.filter(function(l){ return l.id !== ledger.id; });
+    renderToolPage(); render();
   }
-  return true;
+  return ok;
 }
 
 function deleteLedger(id){
   if (state.ledgers.length <= 1) { toast('至少保留一个账本'); return false; }
   const target = ledgerById(id);
   if (!target) return false;
-  const snap = deepClone(state);
-  const wasActive = state.activeLedgerId === id;
+  syncActiveLedgerSnapshot();
+  const prevLedgers = state.ledgers.slice();
+  const prevActiveId = state.activeLedgerId;
+  const prevBin = deletedLedgerBin().slice();
   const recycled = sanitizeLedgerForBackup(target);
-  const bin = state.meta.deletedLedgers || (state.meta.deletedLedgers = []);
-  bin.unshift({ id: id, deletedAt: Date.now(), ledger: recycled });
-  while (bin.length > 10) bin.pop();
-  const carriedBin = wasActive ? bin.slice() : null;
+  state.deletedLedgers = [{ id: id, deletedAt: Date.now(), ledger: recycled }]
+    .concat(prevBin.filter(function(x){ return x.id !== id; })).slice(0, 10);
+  const wasActive = state.activeLedgerId === id;
   state.ledgers = state.ledgers.filter(function(l){ return l.id !== id; });
   if (wasActive) {
     state.activeLedgerId = state.ledgers[0].id;
     syncStateFromActiveLedger();
-    // 删除的是当前账本：把回收站清单迁移到新的当前账本，避免随旧账本元数据一起失去入口
-    state.meta.deletedLedgers = carriedBin;
   }
   if (!save()) {
-    restoreStateSnapshot(snap);
-    renderToolPage();
-    render();
+    state.ledgers = prevLedgers;
+    state.activeLedgerId = prevActiveId;
+    state.deletedLedgers = prevBin;
+    syncStateFromActiveLedger();
+    renderToolPage(); render();
     return false;
   }
   if (wasActive) { rescheduleLedgerReminders(); }
@@ -8389,7 +8474,7 @@ function renderToolboxRows(){
   const fxCount = Object.keys(fxRates()).length;
   const apiLive = apiRefreshRuntime().running;
   const recBin = deletedRecordsForActive().length;
-  const ledBin = (state.meta.deletedLedgers || []).length;
+  const ledBin = deletedLedgerBin().length;
   return aaRow + '<button class="list-row" data-action="tool-open" data-tool="ledgers"><span class="lr-ico">📚</span><span class="lr-txt">多账本与模板<small>当前：' + esc(activeLedger().icon + ' ' + activeLedger().name) + ' · 本地账本切换</small></span><span class="lr-arrow">›</span></button>' +
     '<button class="list-row" data-action="tool-open" data-tool="recurring"><span class="lr-ico">🔁</span><span class="lr-txt">周期记账<small>生活费、房租、会员订阅按周/月/年自动入账或到期提醒</small></span><span class="lr-arrow">›</span></button>' +
     '<button class="list-row" data-action="tool-open" data-tool="debts"><span class="lr-ico">🤝</span><span class="lr-txt">应收应付<small>' + (dt.receivable || dt.payable ? '应收 ¥' + money(dt.receivable) + ' · 应付 ¥' + money(dt.payable) : '记录同学代付、AA、借出和欠款') + '</small></span><span class="lr-arrow">›</span></button>' +
@@ -9067,15 +9152,24 @@ function sanitizeLedgerForBackup(l){
     delete copy.meta.cloudOcr;
     delete copy.meta.webdav;
     delete copy.meta.api;
+    delete copy.meta.deletedLedgers;
   }
   return copy;
 }
 function buildBackupObject(){
   syncActiveLedgerSnapshot();
+  const bin = deletedLedgerBin();
+  const ledgers = (state.ledgers || []).map(sanitizeLedgerForBackup);
+  const activeCopy = ledgers.find(function(l){ return l.id === state.activeLedgerId; }) || ledgers[0];
+  if (activeCopy && bin.length) {
+    if (!activeCopy.meta || typeof activeCopy.meta !== 'object') activeCopy.meta = {};
+    activeCopy.meta.deletedLedgers = deepClone(bin);
+  }
   return {
     app: '栗子记账', version: 4, exportedAt: new Date().toISOString(),
     activeLedgerId: state.activeLedgerId,
-    ledgers: (state.ledgers || []).map(sanitizeLedgerForBackup),
+    ledgers: ledgers,
+    deletedLedgers: deepClone(bin),
     budget: state.budget,
     cards: getCards().slice(),
     customCats: deepClone(state.meta.customCats || { expense: [], income: [] }),
@@ -9565,6 +9659,11 @@ function mergeBackupObject(d){
         if (budget === null) throw new Error('预算金额超出允许范围');
         state.budget = budget;
       }
+    }
+    if (Array.isArray(d.deletedLedgers)) {
+      state.deletedLedgers = mergeDeletedLedgerLists([deletedLedgerBin(), d.deletedLedgers]);
+    } else {
+      deletedLedgerBin();
     }
     syncActiveLedgerSnapshot();
     const ok = save({ silent: true });
@@ -10344,40 +10443,51 @@ function clearDeletedRecords(){
   return true;
 }
 function ledgerRestore(id){
-  const bin = state.meta.deletedLedgers || [];
+  const bin = deletedLedgerBin();
   const item = bin.find(function(x){ return x && x.id === id; });
   if (!item || !item.ledger) { toast('账本不存在'); return false; }
-  const snap = deepClone(state);
+  const prevBin = bin.slice();
   if (ledgerById(item.id)) {
-    state.meta.deletedLedgers = bin.filter(function(x){ return x.id !== id; });
-    if (!save()) { restoreStateSnapshot(snap); renderToolPage(); render(); return false; }
+    state.deletedLedgers = bin.filter(function(x){ return x.id !== id; });
+    if (!saveOrRollback(function(){ state.deletedLedgers = prevBin; })) { renderToolPage(); render(); return false; }
     renderToolPage(); render();
     toast('同名账本已存在');
     return false;
   }
   if ((state.ledgers || []).length >= 50) { toast('账本最多 50 个'); return false; }
-  const l = newLedgerObject(item.ledger.id, item.ledger.name, item.ledger.icon, item.ledger.template, item.ledger.records || [], item.ledger.budget || 0, item.ledger.meta || {});
+  const prevLedgers = state.ledgers.slice();
+  const prevActiveId = state.activeLedgerId;
+  const srcLedger = deepClone(item.ledger);
+  const l = newLedgerObject(srcLedger.id, srcLedger.name, srcLedger.icon, srcLedger.template, srcLedger.records || [], srcLedger.budget || 0, srcLedger.meta || {});
+  if (l.meta) l.meta.deletedLedgers = [];
   state.ledgers.push(l);
-  state.meta.deletedLedgers = bin.filter(function(x){ return x.id !== id; });
+  state.deletedLedgers = bin.filter(function(x){ return x.id !== id; });
   state.activeLedgerId = l.id;
   syncStateFromActiveLedger();
-  if (!save()) { restoreStateSnapshot(snap); renderToolPage(); render(); return false; }
+  if (!save()) {
+    state.ledgers = prevLedgers;
+    state.activeLedgerId = prevActiveId;
+    state.deletedLedgers = prevBin;
+    syncStateFromActiveLedger();
+    renderToolPage(); render();
+    return false;
+  }
   rescheduleLedgerReminders();
   renderToolPage(); render();
   toast('已恢复账本「' + l.name + '」');
   return true;
 }
 function ledgerPurge(id){
-  const snap = deepClone(state);
-  state.meta.deletedLedgers = (state.meta.deletedLedgers || []).filter(function(x){ return x.id !== id; });
-  if (!save()) { restoreStateSnapshot(snap); renderToolPage(); render(); return false; }
-  renderToolPage(); render();
+  const prevBin = deletedLedgerBin().slice();
+  state.deletedLedgers = prevBin.filter(function(x){ return x.id !== id; });
+  if (!saveOrRollback(function(){ state.deletedLedgers = prevBin; })) { renderToolPage(); return false; }
+  renderToolPage();
   toast('已彻底删除账本');
   return true;
 }
 function renderRecycleTool(){
   const recs = deletedRecordsForActive();
-  const ledgers = (state.meta.deletedLedgers || []).slice().sort(function(a, b){ return (b.deletedAt || 0) - (a.deletedAt || 0); });
+  const ledgers = deletedLedgerBin().slice().sort(function(a, b){ return (b.deletedAt || 0) - (a.deletedAt || 0); });
   const recRows = recs.map(function(item){
     const r = item.record;
     const c = catById(r.type, r.cat);
@@ -11368,7 +11478,7 @@ function apiRunTool(name, args){
     }
     if (name === 'get_recycle_bin') {
       const recs = deletedRecordsForActive().map(function(item){ return Object.assign(apiRecordOut(item.record), { deletedAt: item.deletedAt || 0 }); });
-      const ledgers = (state.meta.deletedLedgers || []).map(function(x){ return { id: x.id, name: x.ledger ? x.ledger.name : '', recordCount: x.ledger && x.ledger.records ? x.ledger.records.length : 0, deletedAt: x.deletedAt || 0 }; });
+      const ledgers = deletedLedgerBin().map(function(x){ return { id: x.id, name: x.ledger ? x.ledger.name : '', recordCount: x.ledger && x.ledger.records ? x.ledger.records.length : 0, deletedAt: x.deletedAt || 0 }; });
       return { ok: true, data: { records: recs, ledgers: ledgers } };
     }
     return fail('unknown_tool', 404);
@@ -11585,7 +11695,7 @@ document.addEventListener('click', function(e){
     case 'ledger-delete': {
       const id = el.dataset.id || '';
       const l = ledgerById(id);
-      if (l && confirm('删除账本「' + l.name + '」及其全部流水？此操作不可恢复。')) deleteLedger(id);
+      if (l && confirm('删除账本「' + l.name + '」及其全部流水？将移入回收站，可在「设置 → 回收站」恢复（回收站最多保留 10 个）。')) deleteLedger(id);
       break;
     }
     case 'recurring-add': addRecurringFromForm(); break;
@@ -11825,6 +11935,13 @@ applyUiTheme();
 uiBindSystemTheme();
 render();
 setTimeout(checkAutoReports, 500);
+if (corruptStateNotice) {
+  setTimeout(function(){
+    toast(corruptStateNotice.quarantined
+      ? '本地数据损坏，原始数据已隔离备份，现以空账本启动；可从备份文件恢复'
+      : '本地数据损坏且隔离备份失败，已暂停保存以防覆盖原始数据，请释放存储空间后重启应用', 8000);
+  }, 900);
+}
 
 /* 安卓返回键：优先关闭弹层 / 回到首页；返回 false 时由 App 退出 */
 window.__liziBack = function(){
@@ -11849,6 +11966,9 @@ window.__liziBack = function(){
 
 /* 测试钩子：仅本机调试或测试环境启用，正式应用/线上页面不暴露内部测试入口 */
 function liziTestHooksEnabled(){
+  try {
+    if (localStorage.getItem('lizi_debug_hooks') === '1') return true;
+  } catch (e) {}
   try {
     if (window.LizhiNative && typeof window.LizhiNative.isDebugBuild === 'function') return !!window.LizhiNative.isDebugBuild();
     if (!window.location) return false;

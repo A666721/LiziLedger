@@ -331,7 +331,7 @@ class RepositoryIntegrityTests(unittest.TestCase):
         local_api = (ROOT / "app" / "src" / "main" / "java" / "com" / "lizi" / "ledger" / "LocalApiServer.java").read_text(encoding="utf-8")
         for item in [
             "scheduledCount < 100",
-            "state.meta.deletedLedgers = carriedBin",
+            "function deletedLedgerBin()",
             "const out = Object.create(null);",
             "if (!switchLedger(id)) return fail('save_failed', 500);",
             "too_many_records",
@@ -423,6 +423,28 @@ class RepositoryIntegrityTests(unittest.TestCase):
             self.assertIn(item, html, f"Missing pass4 HTML guardrail: {item}")
         self.assertEqual(html.count("账本最多 50 个"), 2)
         self.assertGreaterEqual(html.count("(state.records || []).length >= 50000"), 2)
+
+
+    def test_review_top5_guardrails_remain_present(self):
+        html = CANONICAL_HTML.read_text(encoding="utf-8")
+        for item in [
+            'http-equiv="Content-Security-Policy"',
+            "object-src 'none'",
+            "base-uri 'none'",
+            "lizi_debug_hooks",
+            "if (liziTestHooksEnabled())",
+            "CORRUPT_STORE_PREFIX",
+            "quarantineCorruptState",
+            "deletedLedgers: bin",
+            "function deletedLedgerBin()",
+            "MAX_PDF_PAGES",
+            "MAX_CSV_COLS",
+            "MAX_CSV_CELL_CHARS",
+            "MAX_PDF_TEXT_ITEMS",
+            "saveOrRollback",
+        ]:
+            self.assertIn(item, html, f"Missing review Top5 guardrail: {item}")
+        self.assertNotIn("此操作不可恢复。')) deleteLedger", html)
 
 
 if __name__ == "__main__":
