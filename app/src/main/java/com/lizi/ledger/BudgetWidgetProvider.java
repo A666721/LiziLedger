@@ -55,6 +55,14 @@ public class BudgetWidgetProvider extends AppWidgetProvider {
                 pct = o.optInt("budgetPct", 0);
                 if (pct < 0) pct = 0;
                 if (pct > 100) pct = 100;
+                String savedDate = clean(o.optString("date", ""), 10, "");
+                String nowDate = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date());
+                if (!savedDate.isEmpty() && !savedDate.equals(nowDate)) {
+                    if (savedDate.length() < 7 || !savedDate.substring(0, 7).equals(nowDate.substring(0, 7))) {
+                        month = "本月"; left = "未设预算"; used = "打开应用刷新"; pct = 0;
+                    }
+                    today = "今日 --";
+                }
             }
         } catch (Exception ignored) {}
         v.setTextViewText(R.id.bwidgetLedger, ledger);

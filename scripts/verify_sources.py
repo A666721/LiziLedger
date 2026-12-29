@@ -265,6 +265,91 @@ class RepositoryIntegrityTests(unittest.TestCase):
         self.assertIn("HTML utility checks passed", result.stdout)
 
 
+    def test_audit_hardening_guardrails_are_present(self):
+        html = CANONICAL_HTML.read_text(encoding="utf-8")
+        required = [
+            "const IMPORT_LIMITS = Object.freeze({",
+            "if (s.length > IMPORT_LIMITS.MAX_CSV_CHARS)",
+            "MAX_XLSX_ENTRIES",
+            "MAX_XLSX_UNCOMPRESSED_ENTRY",
+            "MAX_PDF_PAGES",
+            "IMPORT_LIMITS.MIN_BACKUP_ITER",
+            "IMPORT_LIMITS.MAX_BACKUP_ITER",
+            "function sanitizeCustomCatEntry(",
+            "function sanitizeCloudOcrConfig(",
+            "function utf8ToBase64(",
+            "if (liziTestHooksEnabled()) {\nwindow.__lizi = {",
+            "cancelRemindersWithPrefix('rec:')",
+            "scheduled < 60",
+            "function restoreStateSnapshot(snapshot){",
+        ]
+        for item in required:
+            self.assertIn(item, html, f"Missing HTML hardening guardrail: {item}")
+        self.assertGreaterEqual(html.count("restoreStateSnapshot(snap);"), 8)
+        self.assertEqual(len(re.findall(r"function shortYuan\(cents\)\{", html)), 1, "shortYuan must be defined once")
+        self.assertNotIn("function importDataFile(file){", html, "Dead legacy import path must stay removed")
+        self.assertNotIn("function confirmExcelImportForTest(", html, "Empty test placeholder must stay removed")
+
+        main_java = MAIN_JAVA.read_text(encoding="utf-8")
+        for item in [
+            "cloudExecutor = newNetworkExecutor(2, 8",
+            "webdavExecutor = newNetworkExecutor(1, 4",
+            "fxExecutor = newNetworkExecutor(1, 4",
+            "isDebugBuild()",
+            "ApplicationInfo.FLAG_DEBUGGABLE",
+            '"add".equals(tool)',
+        ]:
+            self.assertIn(item, main_java, f"Missing Android hardening guardrail: {item}")
+
+        scheduler = (ROOT / "app/src/main/java/com/lizi/ledger/ReminderScheduler.java").read_text(encoding="utf-8")
+        self.assertIn("if (at <= now)", scheduler)
+        self.assertNotIn("2L * 24 * 3600 * 1000", scheduler)
+        receiver = (ROOT / "app/src/main/java/com/lizi/ledger/ReminderReceiver.java").read_text(encoding="utf-8")
+        self.assertIn('id.startsWith("daily:")', receiver)
+
+        manifest = ET.parse(MANIFEST).getroot()
+        perms = {el.get(ANDROID_NS + "name") for el in manifest.findall("uses-permission")}
+        self.assertIn("android.permission.SCHEDULE_EXACT_ALARM", perms)
+
+        for wf in ["android-ci.yml", "release.yml"]:
+            text = (ROOT / ".github" / "workflows" / wf).read_text(encoding="utf-8")
+            uses = re.findall(r"uses:\s*([^\s#]+)", text)
+            self.assertTrue(uses)
+            for u in uses:
+                self.assertRegex(u, r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$", f"Action is not pinned to a commit SHA: {u}")
+
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("v1.11.2 / versionCode 32", readme)
+        self.assertNotIn("- JSON 备份恢复、CSV 导出", readme)
+        self.assertIn("不提供 CSV 导出", readme)
+        self.assertIn("贪心近似", readme)
+
+
+    def test_local_audit_pass1_guardrails(self):
+        html = CANONICAL_HTML.read_text(encoding="utf-8")
+        main_java = MAIN_JAVA.read_text(encoding="utf-8")
+        local_api = (ROOT / "app" / "src" / "main" / "java" / "com" / "lizi" / "ledger" / "LocalApiServer.java").read_text(encoding="utf-8")
+        for item in [
+            "scheduledCount < 100",
+            "state.meta.deletedLedgers = carriedBin",
+            "const out = Object.create(null);",
+            "if (!switchLedger(id)) return fail('save_failed', 500);",
+            "too_many_records",
+            "function restoreStateSnapshot(snapshot){",
+        ]:
+            self.assertIn(item, html, f"Missing pass1 HTML guardrail: {item}")
+        for item in [
+            'obj.optString("kdf", "")',
+            "iter < 10000 || iter > 2000000",
+            "salt.length > 64",
+            "iv.length > 32",
+            "ct.length > MAX_BACKUP_CIPHERTEXT_BYTES",
+            "MAX_ENCRYPTED_BACKUP_CHARS",
+        ]:
+            self.assertIn(item, main_java, f"Missing pass1 Java guardrail: {item}")
+        self.assertIn("line.getBytes(StandardCharsets.UTF_8).length", local_api)
+
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(RepositoryIntegrityTests)
     result = unittest.TextTestRunner(verbosity=2).run(suite)

@@ -20,7 +20,7 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="栗子记账"
+            android:text="@string/app_name"
             android:textColor="#2E3440"
             android:textSize="13sp"
             android:textStyle="bold" />
@@ -29,18 +29,18 @@
             android:id="@+id/bwidgetMonth"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="本月"
+            android:text="@string/widget_this_month"
             android:textColor="#8A94A6"
-            android:textSize="11sp" />
+            android:textSize="12sp" />
     </LinearLayout>
 
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="5dp"
-        android:text="预算剩余"
+        android:text="@string/widget_budget_left"
         android:textColor="#8A94A6"
-        android:textSize="10sp" />
+        android:textSize="12sp" />
 
     <TextView
         android:id="@+id/bwidgetLeft"
@@ -48,7 +48,7 @@
         android:layout_height="wrap_content"
         android:ellipsize="end"
         android:maxLines="1"
-        android:text="未设预算"
+        android:text="@string/widget_no_budget"
         android:textColor="#2E3440"
         android:textSize="20sp"
         android:textStyle="bold" />
@@ -78,9 +78,9 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="设置月预算后显示进度"
+            android:text="@string/widget_budget_used_hint"
             android:textColor="#7B879D"
-            android:textSize="10sp" />
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/bwidgetAddBtn"
@@ -89,13 +89,13 @@
             android:background="@drawable/widget_btn_bg"
             android:clickable="true"
             android:focusable="true"
-            android:paddingLeft="10dp"
+            android:paddingStart="10dp"
             android:paddingTop="7dp"
-            android:paddingRight="10dp"
+            android:paddingEnd="10dp"
             android:paddingBottom="7dp"
-            android:text="＋ 记一笔"
+            android:text="@string/widget_add_record"
             android:textColor="#FFFFFF"
-            android:textSize="11sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
     </LinearLayout>
 
@@ -106,7 +106,7 @@
         android:layout_marginTop="4dp"
         android:ellipsize="end"
         android:maxLines="1"
-        android:text="今日 --"
+        android:text="@string/widget_today_placeholder"
         android:textColor="#7B879D"
-        android:textSize="10sp" />
+        android:textSize="12sp" />
 </LinearLayout>

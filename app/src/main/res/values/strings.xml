@@ -1,4 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">栗子记账</string>
+    <string name="widget_this_month">本月</string>
+    <string name="widget_month_balance">本月结余</string>
+    <string name="widget_placeholder">—</string>
+    <string name="widget_add_record">＋ 记一笔</string>
+    <string name="widget_templates">模板</string>
+    <string name="widget_expense_placeholder">支出 —</string>
+    <string name="widget_income_placeholder">收入 —</string>
+    <string name="widget_no_budget">未设预算</string>
+    <string name="widget_budget_left">预算剩余</string>
+    <string name="widget_budget_used_hint">设置月预算后显示进度</string>
+    <string name="widget_today_placeholder">今日 —</string>
 </resources>

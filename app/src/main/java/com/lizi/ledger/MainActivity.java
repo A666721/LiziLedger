@@ -1,6 +1,7 @@
 package com.lizi.ledger;
 
 import android.Manifest;
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.NotificationManager;
@@ -80,6 +81,9 @@ public class MainActivity extends Activity {
     private static final int PBKDF2_ITER = 120000;
     private static final int MAX_CLOUD_RESPONSE = 2 * 1024 * 1024;
     private static final int MAX_WEBDAV_RESPONSE = 8 * 1024 * 1024;
+    private static final int MAX_ENCRYPTED_BACKUP_CHARS = 32 * 1024 * 1024;
+    private static final int MAX_ENCRYPTED_BACKUP_JSON_BYTES = 28 * 1024 * 1024;
+    private static final int MAX_BACKUP_CIPHERTEXT_BYTES = 20 * 1024 * 1024;
     private static final int MAX_FX_RESPONSE = 256 * 1024;
     private static final String[] FX_PROVIDER_IDS = {
         "frankfurter", "erapi", "currencyapi", "currencyapi_cdn"
@@ -112,20 +116,27 @@ public class MainActivity extends Activity {
     private final ResponseCache cloudResponses = new ResponseCache(64);
     private final ResponseCache webdavResponses = new ResponseCache(64);
     private final ResponseCache fxResponses = new ResponseCache(64);
-    private final ThreadPoolExecutor networkExecutor = new ThreadPoolExecutor(
-            3, 3, 30L, TimeUnit.SECONDS,
-            new ArrayBlockingQueue<Runnable>(12),
-            new ThreadFactory() {
-                private int index = 0;
-                @Override public Thread newThread(Runnable r) {
-                    Thread t = new Thread(r, "lizi-network-" + (++index));
-                    t.setDaemon(true);
-                    return t;
-                }
-            },
-            new ThreadPoolExecutor.AbortPolicy());
+    private final ThreadPoolExecutor cloudExecutor = newNetworkExecutor(2, 8, "lizi-cloud-");
+    private final ThreadPoolExecutor webdavExecutor = newNetworkExecutor(1, 4, "lizi-webdav-");
+    private final ThreadPoolExecutor fxExecutor = newNetworkExecutor(1, 4, "lizi-fx-");
+
+    private static ThreadPoolExecutor newNetworkExecutor(int threads, int queueSize, final String namePrefix) {
+        return new ThreadPoolExecutor(
+                threads, threads, 30L, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<Runnable>(queueSize),
+                new ThreadFactory() {
+                    private int index = 0;
+                    @Override public Thread newThread(Runnable r) {
+                        Thread t = new Thread(r, namePrefix + (++index));
+                        t.setDaemon(true);
+                        return t;
+                    }
+                },
+                new ThreadPoolExecutor.AbortPolicy());
+    }
     private LocalApiServer apiServer;
 
+    @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -255,9 +266,10 @@ public class MainActivity extends Activity {
         } else if (pendingOpenTool != null && !pendingOpenTool.isEmpty()) {
             String tool = pendingOpenTool;
             pendingOpenTool = "";
-            webView.evaluateJavascript(
-                    "window.__liziOpenTool&&window.__liziOpenTool(" + JSONObject.quote(tool) + ")",
-                    null);
+            String js = "add".equals(tool)
+                    ? "window.__liziOpenAdd&&window.__liziOpenAdd()"
+                    : "window.__liziOpenTool&&window.__liziOpenTool(" + JSONObject.quote(tool) + ")";
+            webView.evaluateJavascript(js, null);
         }
     }
 
@@ -444,7 +456,9 @@ public class MainActivity extends Activity {
             try { fileCallback.onReceiveValue(null); } catch (Exception ignored) {}
             fileCallback = null;
         }
-        networkExecutor.shutdownNow();
+        cloudExecutor.shutdownNow();
+        webdavExecutor.shutdownNow();
+        fxExecutor.shutdownNow();
         cloudResponses.clear();
         webdavResponses.clear();
         fxResponses.clear();
@@ -475,8 +489,9 @@ public class MainActivity extends Activity {
         String execute();
     }
 
-    private void submitNetworkRequest(final String reqId, final ResponseCache responses,
-                                      final String callback, final AsyncRequest request) {
+    private void submitNetworkRequest(final String reqId, final ThreadPoolExecutor executor,
+                                      final ResponseCache responses, final String callback,
+                                      final AsyncRequest request) {
         Runnable task = new Runnable() {
             @Override public void run() {
                 String response;
@@ -492,7 +507,7 @@ public class MainActivity extends Activity {
             }
         };
         try {
-            networkExecutor.execute(task);
+            executor.execute(task);
         } catch (RejectedExecutionException e) {
             publishNetworkResponse(reqId, responses, callback,
                     "{\"ok\":false,\"error\":\"busy\"}");
@@ -822,17 +837,23 @@ public class MainActivity extends Activity {
         if (password == null || password.isEmpty() || payload == null) return "";
         try {
             String p = payload.trim();
-            if (!p.startsWith(ENC_PREFIX)) return "";
-            String json = new String(Base64.decode(p.substring(ENC_PREFIX.length()).trim(), Base64.DEFAULT),
-                    StandardCharsets.UTF_8);
+            if (p.length() > MAX_ENCRYPTED_BACKUP_CHARS || !p.startsWith(ENC_PREFIX)) return "";
+            String b64 = p.substring(ENC_PREFIX.length()).trim();
+            if (b64.length() > MAX_ENCRYPTED_BACKUP_CHARS) return "";
+            byte[] raw = Base64.decode(b64, Base64.DEFAULT);
+            if (raw.length > MAX_ENCRYPTED_BACKUP_JSON_BYTES) return "";
+            String json = new String(raw, StandardCharsets.UTF_8);
             JSONObject obj = new JSONObject(json);
-            if (obj.optInt("v", 1) != 1) return "";
-            int iter = obj.optInt("iter", PBKDF2_ITER);
-            if (iter < 1000 || iter > 600000) return "";
+            if (obj.optInt("v", 0) != 1) return "";
+            if (!"PBKDF2-SHA256".equals(obj.optString("kdf", ""))) return "";
+            int iter = obj.optInt("iter", 0);
+            if (iter < 10000 || iter > 2000000) return "";
             byte[] salt = Base64.decode(obj.optString("salt", ""), Base64.DEFAULT);
             byte[] iv = Base64.decode(obj.optString("iv", ""), Base64.DEFAULT);
             byte[] ct = Base64.decode(obj.optString("ct", ""), Base64.DEFAULT);
-            if (salt.length < 8 || iv.length < 12 || ct.length < 16) return "";
+            if (salt.length < 8 || salt.length > 64) return "";
+            if (iv.length < 12 || iv.length > 32) return "";
+            if (ct.length < 16 || ct.length > MAX_BACKUP_CIPHERTEXT_BYTES) return "";
             SecretKeySpec key = deriveAesKey(password, salt, iter);
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
@@ -885,6 +906,11 @@ public class MainActivity extends Activity {
     private class Bridge {
         @JavascriptInterface
         public boolean isAndroidApp() { return true; }
+
+        @JavascriptInterface
+        public boolean isDebugBuild() {
+            return (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        }
 
         @JavascriptInterface
         public boolean isSystemDarkMode() {
@@ -1033,7 +1059,7 @@ public class MainActivity extends Activity {
         public void cloudHttpRequestAsync(final String reqId, final String rawUrl, final String method,
                                            final String headersJson, final String body, final int timeoutMs) {
             if (reqId == null || reqId.isEmpty()) return;
-            submitNetworkRequest(reqId, cloudResponses, "window.__liziCloudResponse", new AsyncRequest() {
+            submitNetworkRequest(reqId, cloudExecutor, cloudResponses, "window.__liziCloudResponse", new AsyncRequest() {
                 @Override public String execute() {
                     return cloudHttpRequestSync(rawUrl, method, headersJson, body, timeoutMs);
                 }
@@ -1189,7 +1215,7 @@ public class MainActivity extends Activity {
                                        final String user, final String pass, final String body,
                                        final int timeoutMs) {
             if (reqId == null || reqId.isEmpty()) return;
-            submitNetworkRequest(reqId, webdavResponses, "window.__liziWebdavResponse", new AsyncRequest() {
+            submitNetworkRequest(reqId, webdavExecutor, webdavResponses, "window.__liziWebdavResponse", new AsyncRequest() {
                 @Override public String execute() {
                     return webdavRequestSync(rawUrl, method, user, pass, body, timeoutMs);
                 }
@@ -1206,7 +1232,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void fxRatesAsync(final String reqId, final String provider) {
             if (reqId == null || reqId.isEmpty()) return;
-            submitNetworkRequest(reqId, fxResponses, "window.__liziFxResponse", new AsyncRequest() {
+            submitNetworkRequest(reqId, fxExecutor, fxResponses, "window.__liziFxResponse", new AsyncRequest() {
                 @Override public String execute() {
                     return fxRequestSync(provider);
                 }

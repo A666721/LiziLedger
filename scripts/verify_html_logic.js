@@ -203,6 +203,7 @@ assert.strictEqual(apiSandbox.apiYuanToCents(-3), null);
 assert.strictEqual(apiSandbox.apiYuanToCents('abc'), null);
 assert.strictEqual(apiSandbox.apiYuanToCents(true), null);
 assert.deepStrictEqual(JSON.parse(JSON.stringify(apiSandbox.apiParseQuery('month=2026-12&q=%E5%8D%88%E9%A4%90&limit=10'))), { month: '2026-12', q: '午餐', limit: '10' });
+assert.deepStrictEqual(JSON.parse(JSON.stringify(apiSandbox.apiParseQuery('bad%=1&month=2026-12'))), { 'bad%': '1', month: '2026-12' });
 const toolList = JSON.parse(JSON.stringify(apiSandbox.liziApiTools()));
 assert.ok(toolList.length >= 12, 'expected at least 12 API tools');
 assert.strictEqual(new Set(toolList.map(t => t.name)).size, toolList.length, 'tool names must be unique');
@@ -232,6 +233,7 @@ function extractBetween(source, startMarker, endMarker) {
 const backupSandbox = {};
 vm.createContext(backupSandbox);
 vm.runInContext([
+  'const IMPORT_LIMITS = Object.freeze({ MAX_IMPORT_FILE_BYTES: 20 * 1024 * 1024, MAX_UNZIP_BYTES: 64 * 1024 * 1024, MAX_IMPORT_RECORDS: 50000, MAX_IMPORT_CUSTOM_CATS: 200, MAX_CSV_CHARS: 10 * 1024 * 1024, MAX_CSV_ROWS: 50000, MAX_XLSX_ENTRIES: 512, MAX_XLSX_UNCOMPRESSED_ENTRY: 32 * 1024 * 1024, MAX_XLSX_SHARED_STRINGS: 100000, MAX_XLSX_ROWS: 50000, MAX_XLSX_CELLS: 500000, MAX_PDF_PAGES: 200, MIN_BACKUP_ITER: 10000, MAX_BACKUP_ITER: 2000000, MAX_BACKUP_CIPHERTEXT: 20 * 1024 * 1024 });',
   extractConst(appScript, 'SAFE_ID_RE'),
   extractConst(appScript, 'parseYmd'),
   extractConst(appScript, 'own'),
@@ -266,6 +268,10 @@ vm.runInContext([
   extractFunction(appScript, 'sanitizeCatRuleItem'),
   extractFunction(appScript, 'sanitizeCatRulesValue'),
   extractFunction(appScript, 'sanitizeFxRatesValue'),
+  extractFunction(appScript, 'catAvatarSvg'),
+  extractFunction(appScript, 'sanitizeCustomCatEntry'),
+  extractFunction(appScript, 'sanitizeCustomCatList'),
+  extractFunction(appScript, 'sanitizeCloudOcrConfig'),
   extractFunction(appScript, 'normalizeMetaObject'),
   extractFunction(appScript, 'newLedgerObject'),
   extractFunction(appScript, 'activeLedger'),
@@ -803,6 +809,7 @@ vm.runInContext([
   extractFunction(appScript, 'apiRecordOut'),
   extractFunction(appScript, 'apiRunTool'),
   extractFunction(appScript, 'apiHandleRequest'),
+  extractFunction(appScript, 'restoreStateSnapshot'),
   extractFunction(appScript, 'recycleLedgerId'),
   extractFunction(appScript, 'recycleRecordById')
 ].join('\n'), apiRuntime);
@@ -884,6 +891,11 @@ apiRes = apiJsonReq('POST', '/api/records', '', { amount: 30, date: '2026-12-03'
 assert.strictEqual(apiRes.ok, false);
 assert.strictEqual(apiRes.error, 'save_failed');
 assert.strictEqual(apiRuntime.state.records.length, 2);
+const budgetBeforeFail = apiRuntime.state.budget;
+apiRes = apiJsonReq('POST', '/api/budget', '', { amount: 888 });
+assert.strictEqual(apiRes.ok, false);
+assert.strictEqual(apiRes.error, 'save_failed');
+assert.strictEqual(apiRuntime.state.budget, budgetBeforeFail);
 apiRes = apiJsonReq('POST', '/api/records/delete', '', { id: apiId1 });
 assert.strictEqual(apiRes.ok, false);
 assert.strictEqual(apiRes.error, 'save_failed');
@@ -1484,3 +1496,37 @@ const darkThemeCss = html.slice(html.indexOf('html[data-theme="dark"]'));
 });
 
 console.log('HTML data-loss regression checks passed');
+
+
+// 10. 首轮全量审核加固回归：导入上限、自定义分类/云端 OCR 清洗、WebDAV UTF-8 认证编码
+const hardenSandbox = { __TE: TextEncoder, __btoa: function(s){ return Buffer.from(s, 'binary').toString('base64'); } };
+vm.createContext(hardenSandbox);
+vm.runInContext([
+  "const IMPORT_LIMITS = Object.freeze({ MAX_CSV_CHARS: 10 * 1024 * 1024, MAX_CSV_ROWS: 50000, MAX_IMPORT_CUSTOM_CATS: 200 });",
+  "const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;",
+  "const CUSTOM_CAT_COLORS = [\"#7C6BFF\", \"#4C9AFF\"];",
+  "const CATS = { expense: [{ id: \"food\", name: \"餐饮\" }, { id: \"other\", name: \"其他\" }], income: [{ id: \"salary\", name: \"工资\" }] };",
+  "const TextEncoder = __TE; const btoa = __btoa;",
+  extractFunction(appScript, "cleanImportText"),
+  extractFunction(appScript, "normImportId"),
+  extractFunction(appScript, "catAvatarSvg"),
+  extractFunction(appScript, "sanitizeCustomCatEntry"),
+  extractFunction(appScript, "sanitizeCustomCatList"),
+  extractFunction(appScript, "sanitizeCloudOcrConfig"),
+  extractFunction(appScript, "parseCSVText"),
+  extractFunction(appScript, "utf8ToBase64")
+].join("\n"), hardenSandbox);
+assert.throws(function(){ hardenSandbox.parseCSVText("a\n".repeat(50001)); }, /行数过多/);
+assert.strictEqual(hardenSandbox.sanitizeCustomCatEntry({ id: "food", name: "伪装", icon: "🍔" }, "expense", 0), null, "自定义分类不能覆盖内置分类 id");
+const evilCat = hardenSandbox.sanitizeCustomCatEntry({ id: "c_1", name: "宠物", icon: "🐱", color: "#123456", iconSvg: "data:image/svg+xml,<svg onload=alert(1)>" }, "expense", 0);
+assert.ok(evilCat && evilCat.iconSvg && evilCat.iconSvg.indexOf("data:image/svg+xml") === 0);
+assert.strictEqual(decodeURIComponent(evilCat.iconSvg).includes("onload"), false, "导入的自定义 SVG 必须重新生成受控头像");
+const dedupCats = hardenSandbox.sanitizeCustomCatList([{ id: "c_1", name: "宠物", icon: "🐱" }, { id: "c_1", name: "重复ID", icon: "🐶" }, { id: "c_2", name: "宠物", icon: "🐰" }], "expense");
+assert.strictEqual(dedupCats.length, 1);
+const cleanCfg = hardenSandbox.sanitizeCloudOcrConfig({ enabled: "true", provider: "evil", baiduApiKey: "k".repeat(1000), extra: "x" });
+assert.strictEqual(cleanCfg.enabled, false);
+assert.strictEqual(cleanCfg.provider, "baidu");
+assert.strictEqual(cleanCfg.baiduApiKey.length, 512);
+assert.strictEqual("extra" in cleanCfg, false);
+assert.strictEqual(hardenSandbox.utf8ToBase64("张三:密码"), Buffer.from("张三:密码", "utf8").toString("base64"));
+

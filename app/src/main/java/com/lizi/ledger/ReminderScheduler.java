@@ -144,7 +144,6 @@ final class ReminderScheduler {
             while (it.hasNext()) ids.add(it.next());
         }
         long now = System.currentTimeMillis();
-        long stale = 2L * 24 * 3600 * 1000;
         for (String id : ids) {
             JSONObject o = map.optJSONObject(id);
             if (o == null) {
@@ -152,14 +151,14 @@ final class ReminderScheduler {
                 continue;
             }
             long at = o.optLong("triggerAt", 0);
-            if (at <= 0 || at < now - stale) {
+            // 已过期提醒不重排、不重发：只恢复未来的闹钟
+            if (at <= now) {
                 remove(app, id);
                 continue;
             }
             String title = o.optString("title", "");
             String message = o.optString("message", "");
-            long target = Math.max(at, now + 2000);
-            scheduleAlarm(app, id, target, title, message);
+            scheduleAlarm(app, id, Math.max(at, now + 1000), title, message);
         }
     }
 }

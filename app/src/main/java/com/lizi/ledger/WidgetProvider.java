@@ -55,6 +55,12 @@ public class WidgetProvider extends AppWidgetProvider {
                 income = clean(o.optString("income", "--"), 18, "--");
                 balance = clean(o.optString("balance", "--"), 18, "--");
                 budgetLeft = clean(o.optString("budgetLeft", ""), 20, "");
+                String savedDate = clean(o.optString("date", ""), 10, "");
+                String today = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date());
+                if (!savedDate.isEmpty() && !savedDate.equals(today)
+                        && (savedDate.length() < 7 || !savedDate.substring(0, 7).equals(today.substring(0, 7)))) {
+                    month = "本月"; expense = "--"; income = "--"; balance = "--"; budgetLeft = "";
+                }
             }
         } catch (Exception ignored) {}
         v.setTextViewText(R.id.widgetLedger, ledger);

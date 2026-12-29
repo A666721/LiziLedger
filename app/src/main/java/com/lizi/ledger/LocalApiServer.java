@@ -182,7 +182,7 @@ final class LocalApiServer {
             String line;
             int headerBytes = 0;
             while ((line = readLine(in)) != null && !line.isEmpty()) {
-                headerBytes += line.length();
+                headerBytes += line.getBytes(StandardCharsets.UTF_8).length;
                 if (headerBytes > MAX_HEADER_BYTES) { writeJson(out, 431, error("headers_too_large")); return; }
                 int idx = line.indexOf(':');
                 if (idx > 0) {

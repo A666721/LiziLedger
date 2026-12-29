@@ -20,7 +20,7 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="栗子记账"
+            android:text="@string/app_name"
             android:textColor="#2E3440"
             android:textSize="13sp"
             android:textStyle="bold" />
@@ -29,9 +29,9 @@
             android:id="@+id/widgetMonth"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="本月"
+            android:text="@string/widget_this_month"
             android:textColor="#8A94A6"
-            android:textSize="11sp" />
+            android:textSize="12sp" />
     </LinearLayout>
 
     <LinearLayout
@@ -50,9 +50,9 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="本月结余"
+                android:text="@string/widget_month_balance"
                 android:textColor="#8A94A6"
-                android:textSize="10sp" />
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/widgetBalance"
@@ -60,7 +60,7 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="--"
+                android:text="@string/widget_placeholder"
                 android:textColor="#2E3440"
                 android:textSize="20sp"
                 android:textStyle="bold" />
@@ -73,11 +73,11 @@
             android:background="@drawable/widget_btn_bg"
             android:clickable="true"
             android:focusable="true"
-            android:paddingLeft="10dp"
+            android:paddingStart="10dp"
             android:paddingTop="8dp"
-            android:paddingRight="10dp"
+            android:paddingEnd="10dp"
             android:paddingBottom="8dp"
-            android:text="＋ 记一笔"
+            android:text="@string/widget_add_record"
             android:textColor="#FFFFFF"
             android:textSize="12sp"
             android:textStyle="bold" />
@@ -86,15 +86,15 @@
             android:id="@+id/widgetTplBtn"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginLeft="6dp"
+            android:layout_marginStart="6dp"
             android:background="@drawable/widget_tpl_btn_bg"
             android:clickable="true"
             android:focusable="true"
-            android:paddingLeft="9dp"
+            android:paddingStart="9dp"
             android:paddingTop="8dp"
-            android:paddingRight="9dp"
+            android:paddingEnd="9dp"
             android:paddingBottom="8dp"
-            android:text="模板"
+            android:text="@string/widget_templates"
             android:textColor="#D9783C"
             android:textSize="12sp"
             android:textStyle="bold" />
@@ -114,9 +114,9 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="支出 --"
+            android:text="@string/widget_expense_placeholder"
             android:textColor="#7B879D"
-            android:textSize="10sp" />
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/widgetIncome"
@@ -125,9 +125,9 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="收入 --"
+            android:text="@string/widget_income_placeholder"
             android:textColor="#7B879D"
-            android:textSize="10sp" />
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/widgetBudget"
@@ -135,8 +135,8 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="未设预算"
+            android:text="@string/widget_no_budget"
             android:textColor="#7B879D"
-            android:textSize="10sp" />
+            android:textSize="12sp" />
     </LinearLayout>
 </LinearLayout>

@@ -16,7 +16,7 @@ public class ReminderReceiver extends BroadcastReceiver {
     static final String CHANNEL_ID = "lizi_reminders";
 
     static void ensureChannel(Context context) {
-        if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        if (context == null) return;
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
@@ -43,6 +43,7 @@ public class ReminderReceiver extends BroadcastReceiver {
         if (id == null) return "";
         if (id.startsWith("lizi_budget") || id.startsWith("budget:")) return "alerts";
         if (id.startsWith("rec:") || id.startsWith("lizi_rec")) return "recurring";
+        if (id.startsWith("daily:") || id.startsWith("lizi_daily")) return "add";
         return "";
     }
 
