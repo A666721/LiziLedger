@@ -3162,15 +3162,17 @@ function renderHomeAddSheet(){
   }).join('') : '<div class="ha-empty">所有模块都已经在首页了</div>';
 }
 function saveHomeEditor(){
-  if (!homeEditDraft) return;
+  if (!homeEditDraft) return false;
   syncHomeDraftFromDom();
+  const oldModules = state.meta.homeModules;
   state.meta.homeModules = homeEditDraft.slice();
-  save();
+  if (!save()) { state.meta.homeModules = oldModules; render(); return false; }
   $('#homeEditLayer').classList.remove('show');
   closeHomeAdd();
   homeEditDraft = null;
   render();
   toast('首页布局已保存');
+  return true;
 }
 
 document.addEventListener('pointerdown', function(e){
@@ -6197,14 +6199,19 @@ function saveCardFromModal(){
   const v = String(inp.value || '').replace(/\s+/g, '').replace(/（/g, '(').replace(/）/g, ')').trim();
   if (v.length < 2 || v.length > 24 || !/[\u4e00-\u9fa5]{2,}/.test(v)) { toast('请输入正确的银行卡名称，如：邮储银行储蓄卡(8436)'); return; }
   const cards = getCards();
-  if (cards.indexOf(v) === -1) cards.push(v);
-  save();
+  const wasNew = cards.indexOf(v) === -1;
+  if (wasNew) cards.push(v);
+  if (!save()) {
+    if (wasNew) { const i = cards.indexOf(v); if (i >= 0) cards.splice(i, 1); }
+    return false;
+  }
   if (cardCtx === 'add' && addState) { setPayChannel(addState, (addState.pay === 'wechat' || addState.pay === 'alipay') ? addState.pay : 'bankcard'); addState.payAcct = v; renderAddPay(); }
   else if (cardCtx === 'from' && addState) { addState.fromAcct = v; renderAddPay(); }
   else if (cardCtx === 'to' && addState) { addState.toAcct = v; renderAddPay(); }
   else if (cardCtx === 'ocr' && OCR.draft) { if (!OCR.draft.pay) OCR.draft.pay = 'bankcard'; OCR.draft.payAcct = v; renderOcr(); }
   closeCardModal();
   toast('已添加银行卡');
+  return true;
 }
 
 /* ================================================================
@@ -7340,16 +7347,22 @@ document.addEventListener('click', function(e){
     case 'save-budget': {
       const inp = $('#budgetInput'); if (!inp) break;
       const v = parseFloat(inp.value);
+      const prevBudget = state.budget;
+      const activeL = activeLedger();
+      const prevLedgerBudget = activeL.budget;
       state.budget = (isFinite(v) && v > 0) ? Math.round(v * 100) : 0;
-      save(); ui.budgetEditing = false; render();
+      if (!save()) { state.budget = prevBudget; activeL.budget = prevLedgerBudget; render(); break; }
+      ui.budgetEditing = false; render();
       toast(state.budget > 0 ? '月度预算已保存' : '已取消预算');
       break;
     }
     case 'save-income-goal': {
       const inp = $('#incomeGoalInput'); if (!inp) break;
       const v = parseFloat(inp.value);
+      const prevGoal = state.meta.incomeGoal;
       state.meta.incomeGoal = (isFinite(v) && v > 0) ? Math.round(v * 100) : 0;
-      save(); ui.budgetEditing = false; render();
+      if (!save()) { state.meta.incomeGoal = prevGoal; render(); break; }
+      ui.budgetEditing = false; render();
       toast(state.meta.incomeGoal > 0 ? '本月收入目标已保存' : '已取消收入目标');
       break;
     }
@@ -7370,7 +7383,10 @@ document.addEventListener('click', function(e){
       const cardName = el.dataset.card || '';
       const cards = getCards(); const idx = cards.indexOf(cardName);
       if (idx !== -1 && confirm('移除常用银行卡「' + cardName + '」？已经记下的账单不受影响。')) {
-        cards.splice(idx, 1); save(); render(); toast('已移除银行卡');
+        const prevCards = cards.slice();
+        cards.splice(idx, 1);
+        if (!save()) { state.meta.cards = prevCards; render(); break; }
+        render(); toast('已移除银行卡');
       }
       break;
     }
@@ -7417,9 +7433,16 @@ document.addEventListener('click', function(e){
           if (state.meta && state.meta.customCats) keepMeta.customCats = state.meta.customCats;
           if (state.meta && state.meta.hiddenCats) keepMeta.hiddenCats = state.meta.hiddenCats;
           if (state.meta && Array.isArray(state.meta.homeModules)) keepMeta.homeModules = state.meta.homeModules.slice();
+          const prevState = state;
+          const prevReportQueue = reportQueue;
+          const prevReportCurrent = reportCurrent;
           state = { records: [], budget: 0, meta: keepMeta };
           reportQueue = []; reportCurrent = null;
-          save();
+          if (!save()) {
+            state = prevState; reportQueue = prevReportQueue; reportCurrent = prevReportCurrent;
+            render(); break;
+          }
+          rescheduleLedgerReminders();
           ui.tab = 'bills'; ui.billMonth = monthKeyOf(new Date()); ui.billFilter = 'all';
           render(); toast('已清空账单数据（分类与云端配置已保留）');
         }
@@ -8157,7 +8180,7 @@ function switchLedger(id){
     return false;
   }
   closeToolPage();
-  try { scheduleRecurringNotifications(); } catch (e) {}
+  rescheduleLedgerReminders();
   render();
   window.scrollTo(0, 0);
   toast('已切换到「' + activeLedger().name + '」');
@@ -8216,7 +8239,7 @@ function deleteLedger(id){
     render();
     return false;
   }
-  if (wasActive) { try { scheduleRecurringNotifications(); } catch (e) {} }
+  if (wasActive) { rescheduleLedgerReminders(); }
   renderToolPage();
   render();
   toast('已移入回收站「' + target.name + '」，可在「设置 → 回收站」恢复');
@@ -8397,11 +8420,19 @@ function recurringRecord(rule, dateStr){
 }
 function processRecurring(){
   let added = 0;
+  const autoRules = (state.meta.recurring || []).filter(function(rule){
+    return rule && rule.enabled !== false && rule.auto && rule.nextDate;
+  });
+  if (!autoRules.length) return 0;
+  const snap = deepClone(state);
   const today = ymd(new Date());
-  (state.meta.recurring || []).forEach(function(rule){
-    if (!rule || rule.enabled === false || !rule.auto || !rule.nextDate) return;
+  let changed = false;
+  let capHit = false;
+  autoRules.forEach(function(rule){
+    if (capHit) return;
     let guard = 0;
     while (rule.nextDate && rule.nextDate <= today && guard < 240) {
+      if ((state.records || []).length >= 50000) { capHit = true; break; }
       const ext = 'rec:' + rule.id + ':' + rule.nextDate;
       if (!state.records.some(function(r){ return r.extId === ext; })) {
         state.records.push(recurringRecord(rule, rule.nextDate));
@@ -8409,28 +8440,34 @@ function processRecurring(){
       }
       rule.lastGeneratedDate = rule.nextDate;
       rule.nextDate = recurringAdvance(rule, rule.nextDate);
+      changed = true;
       guard++;
     }
   });
-  if (added) save();
+  if (changed) {
+    if (!save()) { restoreStateSnapshot(snap); return 0; }
+  }
+  if (capHit) { try { toast('流水已达 50000 条上限，部分周期账未自动补记'); } catch (e) {} }
   return added;
 }
 function confirmRecurring(id){
   const rule = (state.meta.recurring || []).find(function(r){ return r.id === id; });
-  if (!rule) return;
+  if (!rule) return false;
   const today = ymd(new Date());
-  if (!rule.nextDate || rule.nextDate > today) { toast('还没到这一期'); return; }
+  if (!rule.nextDate || rule.nextDate > today) { toast('还没到这一期'); return false; }
+  const snap = deepClone(state);
   const ext = 'rec:' + rule.id + ':' + rule.nextDate;
   if (!state.records.some(function(r){ return r.extId === ext; })) {
     state.records.push(recurringRecord(rule, rule.nextDate));
   }
   rule.lastGeneratedDate = rule.nextDate;
   rule.nextDate = recurringAdvance(rule, rule.nextDate);
-  save();
+  if (!save()) { restoreStateSnapshot(snap); renderToolPage(); render(); return false; }
   scheduleRecurringNotifications();
   renderToolPage();
   render();
   toast('已确认入账');
+  return true;
 }
 function scheduleRecurringNotifications(){
   if (!window.LizhiNative || typeof window.LizhiNative.scheduleReminder !== 'function') return;
@@ -8462,6 +8499,10 @@ function scheduleRecurringNotifications(){
       cur = recurringAdvance(rule, cur);
     }
   });
+}
+function rescheduleLedgerReminders(){
+  try { scheduleRecurringNotifications(); } catch (e) {}
+  try { scheduleDailyReminder(); } catch (e) {}
 }
 function catOptionsForRecurring(){
   function group(type){
@@ -8506,6 +8547,7 @@ function renderRecurringTool(){
     '</section></div>';
 }
 function addRecurringFromForm(){
+  if ((state.meta.recurring || []).length >= 1000) { toast('周期规则最多 1000 条'); return false; }
   const type = ($('#recType') || {}).value === 'income' ? 'income' : 'expense';
   const amountY = parseFloat(($('#recAmount') || {}).value || '');
   if (!isFinite(amountY) || amountY <= 0) { toast('请输入正确的金额'); return; }
@@ -8532,13 +8574,20 @@ function addRecurringFromForm(){
     dayOfMonth: sd.getDate(), month: sd.getMonth() + 1,
     nextDate: start, auto: auto, enabled: true, createdAt: Date.now()
   };
+  const snap = deepClone(state);
   state.meta.recurring.push(rule);
-  save();
+  if (!save()) {
+    restoreStateSnapshot(snap);
+    renderToolPage();
+    render();
+    return false;
+  }
   const n = processRecurring();
   scheduleRecurringNotifications();
   renderToolPage();
   render();
   toast(n > 0 ? '已添加周期规则，并补记 ' + n + ' 笔' : '已添加周期规则');
+  return true;
 }
 
 /* ---------------- 应收应付 / 借贷 ---------------- */
@@ -8607,24 +8656,29 @@ function renderDebtsTool(){
     '<section class="tool-card"><div class="tool-card-title"><span>借贷明细</span><small>剩 ' + dt.open + ' 笔未结清</small></div>' + rows + '</section></div>';
 }
 function addDebtFromForm(){
+  if ((state.meta.debts || []).length >= 1000) { toast('应收应付记录最多 1000 条'); return false; }
   const person = cleanImportText(($('#debtPerson') || {}).value || '', 20, true);
-  if (!person) { toast('请填写对方姓名或昵称'); return; }
+  if (!person) { toast('请填写对方姓名或昵称'); return false; }
   const amountY = parseFloat(($('#debtAmount') || {}).value || '');
-  if (!isFinite(amountY) || amountY <= 0) { toast('请输入正确的金额'); return; }
+  if (!isFinite(amountY) || amountY <= 0) { toast('请输入正确的金额'); return false; }
   const amount = Math.round(amountY * 100);
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 9000000000000) { toast('金额太大'); return false; }
   const date = ($('#debtDate') || {}).value || ymd(new Date());
-  if (!isValidImportDate(date)) { toast('请选择有效日期'); return; }
+  if (!isValidImportDate(date)) { toast('请选择有效日期'); return false; }
   const due = ($('#debtDue') || {}).value || '';
-  state.meta.debts.push({
+  const snap = deepClone(state);
+  const list = state.meta.debts || (state.meta.debts = []);
+  list.push({
     id: 'db_' + uid(), type: ($('#debtType') || {}).value === 'payable' ? 'payable' : 'receivable',
     person: person, amount: amount, date: date, dueDate: isValidImportDate(due) ? due : '',
     note: cleanImportText(($('#debtNote') || {}).value || '', 40, true),
     payments: [], createdAt: Date.now()
   });
-  save();
+  if (!save()) { restoreStateSnapshot(snap); renderToolPage(); render(); return false; }
   renderToolPage();
   render();
   toast('已添加应收应付记录');
+  return true;
 }
 function submitDebtPayment(id){
   const d = (state.meta.debts || []).find(function(x){ return x.id === id; });
@@ -8633,17 +8687,20 @@ function submitDebtPayment(id){
   const amountY = parseFloat(($('#debtPayAmount') || {}).value || '');
   if (!isFinite(amountY) || amountY <= 0) { toast('请输入正确的金额'); return; }
   let amount = Math.round(amountY * 100);
-  if (amount > rem) { toast('金额不能超过剩余 ¥' + money(rem)); return; }
-  if (amount <= 0) return;
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 9000000000000) { toast('金额太大'); return false; }
+  if (amount > rem) { toast('金额不能超过剩余 ¥' + money(rem)); return false; }
+  if (amount <= 0) return false;
   const date = ($('#debtPayDate') || {}).value || ymd(new Date());
-  if (!isValidImportDate(date)) { toast('请选择有效日期'); return; }
+  if (!isValidImportDate(date)) { toast('请选择有效日期'); return false; }
+  const snap = deepClone(state);
   if (!Array.isArray(d.payments)) d.payments = [];
   d.payments.push({ id: 'dp_' + uid(), amount: amount, date: date, note: cleanImportText(($('#debtPayNote') || {}).value || '', 40, true), createdAt: Date.now() });
+  if (!save()) { restoreStateSnapshot(snap); renderToolPage(); render(); return false; }
   toolState.debtPayId = '';
-  save();
   renderToolPage();
   render();
   toast(debtRemaining(d) <= 0 ? '已结清 ✓' : '已记录，剩余 ¥' + money(debtRemaining(d)));
+  return true;
 }
 
 /* ---------------- 储蓄目标 ---------------- */
@@ -8715,24 +8772,28 @@ function renderSavingsTool(){
 }
 function saveSavingsFromForm(){
   const targetY = parseFloat(($('#savingsTarget') || {}).value || '');
-  if (!isFinite(targetY) || targetY <= 0) { toast('请输入正确的目标金额'); return; }
+  if (!isFinite(targetY) || targetY <= 0) { toast('请输入正确的目标金额'); return false; }
   const target = Math.round(targetY * 100);
+  if (!Number.isFinite(target) || target <= 0 || target > 9000000000000) { toast('金额太大'); return false; }
   const savedRaw = String(($('#savingsSaved') || {}).value || '').trim();
   let manualSaved = null;
   if (savedRaw !== '') {
     const sv = parseFloat(savedRaw);
-    if (!isFinite(sv) || sv < 0) { toast('已存金额不正确'); return; }
+    if (!isFinite(sv) || sv < 0) { toast('已存金额不正确'); return false; }
     manualSaved = Math.round(sv * 100);
+    if (!Number.isFinite(manualSaved) || manualSaved > 9000000000000) { toast('金额太大'); return false; }
   }
   const date = ($('#savingsDate') || {}).value || '';
+  const snap = deepClone(state);
   state.meta.savingsGoal = {
     name: cleanImportText(($('#savingsName') || {}).value || '', 20, true) || '储蓄目标',
     target: target, manualSaved: manualSaved, targetDate: isValidImportDate(date) ? date : '', updatedAt: Date.now()
   };
-  save();
+  if (!save()) { restoreStateSnapshot(snap); renderToolPage(); render(); return false; }
   renderToolPage();
   render();
   toast('储蓄目标已保存');
+  return true;
 }
 
 /* ---------------- 标签、搜索 ---------------- */
@@ -9425,6 +9486,7 @@ function mergeBackupObject(d){
     try { render(); } catch (_e) {}
     throw new Error((e && e.message) ? e.message : '备份格式不正确');
   }
+  rescheduleLedgerReminders();
   render();
   closeToolPage();
   toast('导入完成：新增 ' + added + ' 条，更新 ' + updated + ' 条');
@@ -9572,8 +9634,9 @@ function renderTemplatesTool(){
     '</section></div>';
 }
 function addTemplateFromForm(){
+  if ((state.meta.templates || []).length >= 1000) { toast('记账模板最多 1000 条'); return false; }
   const name = cleanImportText(($('#tplName') || {}).value || '', 12, true);
-  if (!name) { toast('请填写模板名称'); return; }
+  if (!name) { toast('请填写模板名称'); return false; }
   const type = ($('#tplType') || {}).value === 'income' ? 'income' : 'expense';
   const amountY = parseFloat(($('#tplAmount') || {}).value || '');
   if (!isFinite(amountY) || amountY <= 0) { toast('请输入正确的金额'); return; }
@@ -9583,12 +9646,16 @@ function addTemplateFromForm(){
   let cat = String(($('#tplCat') || {}).value || '');
   if (!cat || !catExists(type, cat)) cat = guessCategory(name + ' ' + note, type);
   const tags = parseTags((($('#tplTags') || {}).value) || '');
-  state.meta.templates.push({
+  const snap = deepClone(state);
+  const list = state.meta.templates || (state.meta.templates = []);
+  list.push({
     id: 'tp_' + uid(), name: name, type: type, amount: amount, cat: cat, note: note, remark: '',
     pay: isPayId(state.meta.lastPay) ? state.meta.lastPay : 'wechat',
     payAcct: state.meta.lastPayAcct || '', tags: tags, createdAt: Date.now()
   });
-  save(); renderToolPage(); render(); toast('已添加模板');
+  if (!save()) { restoreStateSnapshot(snap); renderToolPage(); render(); return false; }
+  renderToolPage(); render(); toast('已添加模板');
+  return true;
 }
 function applyTemplate(id){
   const t = (state.meta.templates || []).find(function(x){ return x.id === id; });
@@ -10002,39 +10069,71 @@ function aaAddMember(){
   if (!name) { toast('请输入成员昵称'); return; }
   const members = aaMembers();
   if (members.some(function(m){ return m.name === name; })) { toast('已有同名成员'); return; }
+  const oldMembers = Array.isArray(state.meta.members) ? state.meta.members.slice() : null;
+  const oldParticipants = AA_TOOL_STATE.participants;
   members.push({ id: 'm_' + uid(), name: name, isMe: false });
   state.meta.members = members;
   AA_TOOL_STATE.participants = null;
-  save(); renderToolPage(); render();
+  if (!save()) {
+    if (oldMembers) state.meta.members = oldMembers; else delete state.meta.members;
+    AA_TOOL_STATE.participants = oldParticipants;
+    renderToolPage(); render(); return false;
+  }
+  renderToolPage(); render();
   toast('已添加成员「' + name + '」');
+  return true;
 }
 function aaDelMember(id){
   const used = (state.records || []).some(function(r){ return r && r.split && (r.split.payer === id || (Array.isArray(r.split.participants) && r.split.participants.indexOf(id) !== -1)); }) ||
     ((state.meta.settlements || []).some(function(s){ return s && (s.from === id || s.to === id); }));
-  if (used) { toast('该成员已有分账或结算记录，不能删除'); return; }
+  if (used) { toast('该成员已有分账或结算记录，不能删除'); return false; }
+  const oldMembers = Array.isArray(state.meta.members) ? state.meta.members.slice() : null;
+  const oldParticipants = AA_TOOL_STATE.participants;
   state.meta.members = aaMembers().filter(function(m){ return m.id !== id; });
   AA_TOOL_STATE.participants = null;
-  save(); renderToolPage(); render();
+  if (!save()) {
+    if (oldMembers) state.meta.members = oldMembers; else delete state.meta.members;
+    AA_TOOL_STATE.participants = oldParticipants;
+    renderToolPage(); render(); return false;
+  }
+  renderToolPage(); render();
   toast('已删除成员');
+  return true;
 }
 function aaApplySettlement(from, to, amount){
   const payer = Math.round(Number(amount) || 0);
   if (!(payer > 0) || from === to) { toast('结算信息不正确'); return; }
   if (!aaMembers().some(function(m){ return m.id === from; }) || !aaMembers().some(function(m){ return m.id === to; })) { toast('成员不存在'); return; }
+  const prevList = Array.isArray(state.meta.settlements) ? state.meta.settlements.slice() : null;
   const list = state.meta.settlements || (state.meta.settlements = []);
   list.push({ id: uid(), from: from, to: to, amount: payer, date: ymd(new Date()), note: 'AA 结算' });
-  save(); renderToolPage(); render();
+  if (!save()) {
+    if (prevList) state.meta.settlements = prevList; else delete state.meta.settlements;
+    renderToolPage(); render(); return false;
+  }
+  renderToolPage(); render();
   toast('已登记：' + aaMemberName(from) + ' 付给 ' + aaMemberName(to) + ' ¥' + money(payer));
+  return true;
 }
 function aaDelSettlement(id){
+  const prevList = Array.isArray(state.meta.settlements) ? state.meta.settlements.slice() : null;
   state.meta.settlements = (state.meta.settlements || []).filter(function(s){ return s.id !== id; });
-  save(); renderToolPage(); render();
+  if (!save()) {
+    if (prevList) state.meta.settlements = prevList; else delete state.meta.settlements;
+    renderToolPage(); render(); return false;
+  }
+  renderToolPage(); render();
   toast('已撤销结算记录');
+  return true;
 }
 function aaClearSplit(id){
   const r = (state.records || []).find(function(x){ return x.id === id; });
-  if (!r) return;
-  delete r.split; save(); renderToolPage(); render(); toast('已取消该笔的 AA 分账标记');
+  if (!r) return false;
+  const prevSplit = r.split;
+  delete r.split;
+  if (!save()) { if (prevSplit !== undefined) r.split = prevSplit; renderToolPage(); render(); return false; }
+  renderToolPage(); render(); toast('已取消该笔的 AA 分账标记');
+  return true;
 }
 function ticketText(){
   const today = ymd(new Date());
@@ -10168,7 +10267,7 @@ function ledgerRestore(id){
   state.activeLedgerId = l.id;
   syncStateFromActiveLedger();
   if (!save()) { restoreStateSnapshot(snap); renderToolPage(); render(); return false; }
-  try { scheduleRecurringNotifications(); } catch (e) {}
+  rescheduleLedgerReminders();
   renderToolPage(); render();
   toast('已恢复账本「' + l.name + '」');
   return true;
@@ -10376,15 +10475,28 @@ function addCatRuleFromForm(){
   const kw = catRuleKws(($('#ruleKw') || {}).value || '');
   if (!cat || !catExists(type, cat)) { toast('请选择目标分类'); return; }
   if (!kw.length) { toast('请输入至少一个关键词'); return; }
+  if ((state.meta.catRules || []).length >= 500) { toast('分类规则最多 500 条'); return false; }
+  const prevRules = Array.isArray(state.meta.catRules) ? state.meta.catRules.slice() : null;
   const rules = state.meta.catRules || (state.meta.catRules = []);
   rules.unshift({ id: uid(), type: type, kw: kw, cat: cat });
-  save(); renderToolPage(); render();
+  if (!save()) {
+    if (prevRules) state.meta.catRules = prevRules; else delete state.meta.catRules;
+    renderToolPage(); render(); return false;
+  }
+  renderToolPage(); render();
   toast('已添加规则：' + kw.join('、') + ' → ' + catById(type, cat).name);
+  return true;
 }
 function delCatRule(id){
+  const prevRules = Array.isArray(state.meta.catRules) ? state.meta.catRules.slice() : null;
   state.meta.catRules = (state.meta.catRules || []).filter(function(r){ return r.id !== id; });
-  save(); renderToolPage(); render();
+  if (!save()) {
+    if (prevRules) state.meta.catRules = prevRules; else delete state.meta.catRules;
+    renderToolPage(); render(); return false;
+  }
+  renderToolPage(); render();
   toast('已删除分类规则');
+  return true;
 }
 
 /* ---------------- 汇率换算（手动汇率 + 多来源每日参考汇率自动同步） ---------------- */
@@ -11381,16 +11493,22 @@ document.addEventListener('click', function(e){
     case 'debt-del': {
       const id = el.dataset.id || '';
       if (confirm('删除这条应收应付记录及其还款记录？')) {
+        const snap = deepClone(state);
+        const prevPay = toolState.debtPayId;
         state.meta.debts = (state.meta.debts || []).filter(function(x){ return x.id !== id; });
         toolState.debtPayId = '';
-        save(); renderToolPage(); render(); toast('已删除借贷记录');
+        if (!save()) { restoreStateSnapshot(snap); toolState.debtPayId = prevPay; renderToolPage(); render(); break; }
+        renderToolPage(); render(); toast('已删除借贷记录');
       }
       break;
     }
     case 'savings-save': saveSavingsFromForm(); break;
     case 'savings-clear': {
       if (confirm('删除储蓄目标？')) {
-        state.meta.savingsGoal = null; save(); renderToolPage(); render(); toast('已删除储蓄目标');
+        const snap = deepClone(state);
+        state.meta.savingsGoal = null;
+        if (!save()) { restoreStateSnapshot(snap); renderToolPage(); render(); break; }
+        renderToolPage(); render(); toast('已删除储蓄目标');
       }
       break;
     }
@@ -11421,8 +11539,10 @@ document.addEventListener('click', function(e){
     case 'template-del': {
       const id = el.dataset.id || '';
       if (confirm('删除这个记账模板？')) {
+        const snap = deepClone(state);
         state.meta.templates = (state.meta.templates || []).filter(function(x){ return x.id !== id; });
-        save(); renderToolPage(); render(); toast('已删除模板');
+        if (!save()) { restoreStateSnapshot(snap); renderToolPage(); render(); break; }
+        renderToolPage(); render(); toast('已删除模板');
       }
       break;
     }

@@ -350,6 +350,31 @@ class RepositoryIntegrityTests(unittest.TestCase):
         self.assertIn("line.getBytes(StandardCharsets.UTF_8).length", local_api)
 
 
+    def test_local_audit_pass2_guardrails(self):
+        html = CANONICAL_HTML.read_text(encoding="utf-8")
+        main_java = MAIN_JAVA.read_text(encoding="utf-8")
+        self.assertIn("function rescheduleLedgerReminders()", html)
+        self.assertGreaterEqual(html.count("rescheduleLedgerReminders();"), 5)
+        for item in [
+            "const autoRules = (state.meta.recurring || []).filter(function(rule){",
+            "if (!save()) { restoreStateSnapshot(snap); return 0; }",
+            "流水已达 50000 条上限，部分周期账未自动补记",
+            "周期规则最多 1000 条",
+            "应收应付记录最多 1000 条",
+            "记账模板最多 1000 条",
+            "分类规则最多 500 条",
+        ]:
+            self.assertIn(item, html, f"Missing pass2 HTML guardrail: {item}")
+        for item in [
+            'openOutputStream(data.getData(), "wt")',
+            "k.indexOf('\\r') >= 0 || k.indexOf('\\n') >= 0",
+            "pendingExportText = null;",
+            "id.length() > 128",
+            "prefix.length() > 64",
+        ]:
+            self.assertIn(item, main_java, f"Missing pass2 Java guardrail: {item}")
+
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(RepositoryIntegrityTests)
     result = unittest.TextTestRunner(verbosity=2).run(suite)

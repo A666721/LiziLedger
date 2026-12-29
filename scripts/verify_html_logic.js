@@ -286,6 +286,7 @@ vm.runInContext([
   extractFunction(appScript, 'sanitizeLedgerForBackup'),
   extractFunction(appScript, 'buildBackupObject'),
   extractFunction(appScript, 'mergeBackupObject'),
+  extractFunction(appScript, 'rescheduleLedgerReminders'),
 ].join('\n'), backupSandbox);
 
 backupSandbox.saveCalls = [];
@@ -294,6 +295,9 @@ backupSandbox.savedJson = '';
 backupSandbox.toasts = [];
 backupSandbox.renderCalls = 0;
 backupSandbox.closeCalls = 0;
+backupSandbox.reminderReschedules = 0;
+backupSandbox.scheduleRecurringNotifications = function(){ backupSandbox.reminderReschedules++; };
+backupSandbox.scheduleDailyReminder = function(){ backupSandbox.reminderReschedules++; };
 backupSandbox.save = function(opts){
   backupSandbox.saveCalls.push(!!(opts && opts.silent));
   if (backupSandbox.failSave) return false;
@@ -365,8 +369,10 @@ const richBackup = {
   }],
   activeLedgerId: 'l_import'
 };
+backupSandbox.reminderReschedules = 0;
 const richResult = backupSandbox.mergeBackupObject(richBackup);
 assert.strictEqual(richResult.added, 2);
+assert.strictEqual(backupSandbox.reminderReschedules, 2);
 assert.strictEqual(backupSandbox.state.activeLedgerId, 'l_import');
 assert.strictEqual(backupSandbox.state.meta.incomeGoal, 12300);
 assert.strictEqual(backupSandbox.state.meta.alerts.budgetEnabled, false);

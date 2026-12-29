@@ -413,7 +413,11 @@ public class MainActivity extends Activity {
             if (resultCode == RESULT_OK && data != null && data.getData() != null && pendingExportText != null) {
                 OutputStream os = null;
                 try {
-                    os = getContentResolver().openOutputStream(data.getData());
+                    try {
+                        os = getContentResolver().openOutputStream(data.getData(), "wt");
+                    } catch (Exception e) {
+                        os = getContentResolver().openOutputStream(data.getData());
+                    }
                     if (os != null) {
                         os.write(pendingExportText.getBytes(StandardCharsets.UTF_8));
                         os.flush();
@@ -452,6 +456,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        pendingExportText = null;
+        pendingExportOkMsg = null;
         if (fileCallback != null) {
             try { fileCallback.onReceiveValue(null); } catch (Exception ignored) {}
             fileCallback = null;
@@ -575,8 +581,11 @@ public class MainActivity extends Activity {
                     Iterator<String> it = hj.keys();
                     while (it.hasNext()) {
                         String k = it.next();
-                        if (k == null || k.equalsIgnoreCase("Host") || k.equalsIgnoreCase("Connection") || k.equalsIgnoreCase("Content-Length")) continue;
+                        if (k == null || k.length() > 128 || k.indexOf(':') >= 0
+                                || k.indexOf('\r') >= 0 || k.indexOf('\n') >= 0) continue;
+                        if (k.equalsIgnoreCase("Host") || k.equalsIgnoreCase("Connection") || k.equalsIgnoreCase("Content-Length")) continue;
                         String v = hj.optString(k, "");
+                        if (v.length() > 4096 || v.indexOf('\r') >= 0 || v.indexOf('\n') >= 0) continue;
                         if (!v.isEmpty()) conn.setRequestProperty(k, v);
                     }
                 } catch (Exception ignored) {}
@@ -1121,7 +1130,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void scheduleReminder(String id, long triggerAt, String title, String message) {
             try {
-                if (id == null || id.isEmpty()) return;
+                if (id == null || id.isEmpty() || id.length() > 128) return;
                 String t = ReminderReceiver.safeText(title, 60);
                 String m = ReminderReceiver.safeText(message, 240);
                 ReminderScheduler.schedule(MainActivity.this, id, triggerAt, t, m);
@@ -1131,6 +1140,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void cancelRemindersWithPrefix(String prefix) {
             try {
+                if (prefix == null || prefix.isEmpty() || prefix.length() > 64) return;
                 ReminderScheduler.cancelPrefix(MainActivity.this, prefix);
             } catch (Exception ignored) {}
         }
