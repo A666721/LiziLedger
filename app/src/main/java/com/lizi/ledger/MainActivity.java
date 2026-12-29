@@ -51,8 +51,11 @@ import java.util.Iterator;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 import javax.crypto.Cipher;
@@ -103,9 +106,21 @@ public class MainActivity extends Activity {
     private boolean pageLoaded = false;
     private boolean pendingOpenAdd = false;
     private String pendingOpenTool = "";
-    private final Map<String, String> cloudResponses = new ConcurrentHashMap<>();
-    private final Map<String, String> webdavResponses = new ConcurrentHashMap<>();
-    private final Map<String, String> fxResponses = new ConcurrentHashMap<>();
+    private final ResponseCache cloudResponses = new ResponseCache(64);
+    private final ResponseCache webdavResponses = new ResponseCache(64);
+    private final ResponseCache fxResponses = new ResponseCache(64);
+    private final ThreadPoolExecutor networkExecutor = new ThreadPoolExecutor(
+            3, 3, 30L, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<Runnable>(12),
+            new ThreadFactory() {
+                private int index = 0;
+                @Override public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "lizi-network-" + (++index));
+                    t.setDaemon(true);
+                    return t;
+                }
+            },
+            new ThreadPoolExecutor.AbortPolicy());
     private LocalApiServer apiServer;
 
     @Override
@@ -421,6 +436,7 @@ public class MainActivity extends Activity {
             try { fileCallback.onReceiveValue(null); } catch (Exception ignored) {}
             fileCallback = null;
         }
+        networkExecutor.shutdownNow();
         cloudResponses.clear();
         webdavResponses.clear();
         fxResponses.clear();
@@ -445,6 +461,47 @@ public class MainActivity extends Activity {
             webView = null;
         }
         super.onDestroy();
+    }
+
+    private interface AsyncRequest {
+        String execute();
+    }
+
+    private void submitNetworkRequest(final String reqId, final ResponseCache responses,
+                                      final String callback, final AsyncRequest request) {
+        Runnable task = new Runnable() {
+            @Override public void run() {
+                String response;
+                try {
+                    response = request.execute();
+                    if (response == null || response.isEmpty()) {
+                        response = "{\\"ok\\":false,\\"error\\":\\"empty_response\\"}";
+                    }
+                } catch (Exception e) {
+                    response = "{\\"ok\\":false,\\"error\\":\\"request_failed\\"}";
+                }
+                publishNetworkResponse(reqId, responses, callback, response);
+            }
+        };
+        try {
+            networkExecutor.execute(task);
+        } catch (RejectedExecutionException e) {
+            publishNetworkResponse(reqId, responses, callback,
+                    "{\\"ok\\":false,\\"error\\":\\"busy\\"}");
+        }
+    }
+
+    private void publishNetworkResponse(final String reqId, final ResponseCache responses,
+                                        final String callback, final String response) {
+        if (webView == null || isFinishing() || isDestroyed()) return;
+        responses.put(reqId, response);
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (webView == null || isFinishing() || isDestroyed()) return;
+                String js = callback + "&&" + callback + "(" + JSONObject.quote(reqId) + ")";
+                webView.evaluateJavascript(js, null);
+            }
+        });
     }
 
     static String normalizeHost(String raw) {
@@ -923,21 +980,11 @@ public class MainActivity extends Activity {
         public void cloudHttpRequestAsync(final String reqId, final String rawUrl, final String method,
                                            final String headersJson, final String body, final int timeoutMs) {
             if (reqId == null || reqId.isEmpty()) return;
-            new Thread(new Runnable() {
-                @Override public void run() {
-                    String res = cloudHttpRequestSync(rawUrl, method, headersJson, body, timeoutMs);
-                    if (webView == null || isFinishing() || isDestroyed()) return;
-                    if (cloudResponses.size() > 20) cloudResponses.clear();
-                    cloudResponses.put(reqId, res);
-                    runOnUiThread(new Runnable() {
-                        @Override public void run() {
-                            if (webView == null) return;
-                            String js = "window.__liziCloudResponse&&window.__liziCloudResponse(" + JSONObject.quote(reqId) + ")";
-                            webView.evaluateJavascript(js, null);
-                        }
-                    });
+            submitNetworkRequest(reqId, cloudResponses, "window.__liziCloudResponse", new AsyncRequest() {
+                @Override public String execute() {
+                    return cloudHttpRequestSync(rawUrl, method, headersJson, body, timeoutMs);
                 }
-            }).start();
+            });
         }
 
         @JavascriptInterface
@@ -1089,22 +1136,11 @@ public class MainActivity extends Activity {
                                        final String user, final String pass, final String body,
                                        final int timeoutMs) {
             if (reqId == null || reqId.isEmpty()) return;
-            new Thread(new Runnable() {
-                @Override public void run() {
-                    String res = webdavRequestSync(rawUrl, method, user, pass, body, timeoutMs);
-                    if (webView == null || isFinishing() || isDestroyed()) return;
-                    if (webdavResponses.size() > 20) webdavResponses.clear();
-                    webdavResponses.put(reqId, res);
-                    runOnUiThread(new Runnable() {
-                        @Override public void run() {
-                            if (webView == null) return;
-                            String js = "window.__liziWebdavResponse&&window.__liziWebdavResponse("
-                                    + JSONObject.quote(reqId) + ")";
-                            webView.evaluateJavascript(js, null);
-                        }
-                    });
+            submitNetworkRequest(reqId, webdavResponses, "window.__liziWebdavResponse", new AsyncRequest() {
+                @Override public String execute() {
+                    return webdavRequestSync(rawUrl, method, user, pass, body, timeoutMs);
                 }
-            }).start();
+            });
         }
 
         @JavascriptInterface
@@ -1117,24 +1153,11 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void fxRatesAsync(final String reqId, final String provider) {
             if (reqId == null || reqId.isEmpty()) return;
-            Thread worker = new Thread(new Runnable() {
-                @Override public void run() {
-                    String res = fxRequestSync(provider);
-                    if (webView == null || isFinishing() || isDestroyed()) return;
-                    if (fxResponses.size() > 20) fxResponses.clear();
-                    fxResponses.put(reqId, res);
-                    runOnUiThread(new Runnable() {
-                        @Override public void run() {
-                            if (webView == null) return;
-                            String js = "window.__liziFxResponse&&window.__liziFxResponse("
-                                    + JSONObject.quote(reqId) + ")";
-                            webView.evaluateJavascript(js, null);
-                        }
-                    });
+            submitNetworkRequest(reqId, fxResponses, "window.__liziFxResponse", new AsyncRequest() {
+                @Override public String execute() {
+                    return fxRequestSync(provider);
                 }
-            }, "lizi-fx-rates");
-            worker.setDaemon(true);
-            worker.start();
+            });
         }
 
         @JavascriptInterface
