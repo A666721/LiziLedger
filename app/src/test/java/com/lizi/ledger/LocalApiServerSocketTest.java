@@ -138,15 +138,15 @@ public class LocalApiServerSocketTest {
             try (Socket socket = new Socket()) {
                 socket.connect(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 2000);
                 OutputStream out = socket.getOutputStream();
-                out.write(("POST /api/records HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\n"
-                        + "Content-Length: 100\\r\\n\\r\\n").getBytes(StandardCharsets.UTF_8));
+                out.write(("POST /api/records HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                        + "Content-Length: 100\r\n\r\n").getBytes(StandardCharsets.UTF_8));
                 out.flush();
                 RawResponse response = readResponse(socket);
                 assertEquals(401, response.status);
-                assertTrue(response.body.contains("\\\"error\\\":\\\"unauthorized\\\""));
+                assertTrue(response.body.contains("\"error\":\"unauthorized\""));
             }
             assertEquals(0, bridge.calls.get());
-            RawResponse health = send(port, "GET /api/health HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\n\\r\\n");
+            RawResponse health = send(port, "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
             assertEquals(200, health.status);
         } finally {
             server.stop();
