@@ -277,6 +277,18 @@ vm.runInContext([
   extractFunction(appScript, 'mergeRecordsArray'),
   extractBetween(appScript, 'function mergeCustomCatsInto(meta, src){', 'function mergeMetaInto('),
   extractFunction(appScript, 'mergeMetaInto'),
+  extractFunction(appScript, 'mergeDeletedLedgerLists'),
+  extractFunction(appScript, 'collectTopLevelDeletedLedgers'),
+  extractFunction(appScript, 'deletedLedgerBin'),
+  extractFunction(appScript, 'saveOrRollback'),
+  extractFunction(appScript, 'switchLedger'),
+  extractFunction(appScript, 'createLedger'),
+  extractFunction(appScript, 'deleteLedger'),
+  extractFunction(appScript, 'renameLedger'),
+  extractFunction(appScript, 'ledgerRestore'),
+  extractFunction(appScript, 'ledgerPurge'),
+  extractFunction(appScript, 'quarantineCorruptState'),
+  extractFunction(appScript, 'loadState'),
   extractFunction(appScript, 'sanitizeLedgerForBackup'),
   extractFunction(appScript, 'buildBackupObject'),
   extractFunction(appScript, 'mergeBackupObject'),
@@ -298,6 +310,10 @@ backupSandbox.render = function(){ backupSandbox.renderCalls++; };
 backupSandbox.closeToolPage = function(){ backupSandbox.closeCalls++; };
 backupSandbox.toast = function(msg){ backupSandbox.toasts.push(String(msg)); };
 backupSandbox.getCards = function(){ return (backupSandbox.state.meta && backupSandbox.state.meta.cards) || []; };
+backupSandbox.ui = {};
+backupSandbox.monthKeyOf = function(d){ return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); };
+backupSandbox.window = { scrollTo: function(){} };
+backupSandbox.renderToolPage = function(){ backupSandbox.renderCalls++; };
 
 function resetBackupState() {
   backupSandbox.state = { activeLedgerId: 'l_daily', records: [], budget: 0, meta: {}, ledgers: [] };
@@ -390,9 +406,10 @@ assert.strictEqual(backupSandbox.state.meta.settlements.length, 1);
 assert.strictEqual(backupSandbox.state.meta.settlements[0].amount, 500);
 assert.strictEqual(backupSandbox.state.meta.deletedRecords.length, 1);
 assert.strictEqual(backupSandbox.state.meta.deletedRecords[0].record.split.mode, 'equal');
-assert.strictEqual(backupSandbox.state.meta.deletedLedgers.length, 1);
-assert.strictEqual(backupSandbox.state.meta.deletedLedgers[0].ledger.meta.incomeGoal, 4200);
-assert.strictEqual(backupSandbox.state.meta.deletedLedgers[0].ledger.records.length, 1);
+assert.strictEqual(backupSandbox.state.deletedLedgers.length, 1);
+assert.strictEqual(backupSandbox.state.deletedLedgers[0].ledger.meta.incomeGoal, 4200);
+assert.strictEqual(backupSandbox.state.deletedLedgers[0].ledger.records.length, 1);
+assert.strictEqual(backupSandbox.state.meta.deletedLedgers.length, 0, '账本回收站应位于顶层，不再留在账本 meta');
 assert.strictEqual(backupSandbox.state.meta.catRules.length, 1);
 assert.deepStrictEqual(JSON.parse(JSON.stringify(backupSandbox.state.meta.catRules[0].kw)), ['瑞幸', '星巴克']);
 assert.strictEqual(backupSandbox.state.meta.fxRates.USD, 7.2);
@@ -1484,3 +1501,204 @@ const darkThemeCss = html.slice(html.indexOf('html[data-theme="dark"]'));
 });
 
 console.log('HTML data-loss regression checks passed');
+
+
+// 9. 代码审查 Top 5 回归：账本回收站顶层化、状态损坏隔离、保存失败回滚、导入上限、信任边界
+vm.runInContext([
+  extractConst(appScript, 'STORE_KEY'),
+  extractConst(appScript, 'CORRUPT_STORE_PREFIX'),
+  'var corruptStateNotice = null;',
+  extractFunction(appScript, 'save').replace('function save(', 'function realSave(')
+].join('\n'), backupSandbox);
+backupSandbox.scheduleBudgetCheck = function(){};
+
+function setupTwoLedgers() {
+  resetBackupState();
+  vm.runInContext([
+    "state.ledgers = [",
+    "  newLedgerObject('l_a', '账本A', '🏠', 'daily', [{ id: 'r1', type: 'expense', amount: 100, cat: 'food', date: '2026-12-01' }], 0, {}),",
+    "  newLedgerObject('l_b', '账本B', '📒', 'daily', [], 0, {})",
+    "];",
+    "state.activeLedgerId = 'l_a';",
+    "state.deletedLedgers = [];",
+    "syncStateFromActiveLedger();"
+  ].join('\n'), backupSandbox);
+  backupSandbox.toasts = [];
+  backupSandbox.failSave = false;
+}
+
+// 9.1 删除当前账本：回收站条目保存在顶层，切换后仍可恢复
+setupTwoLedgers();
+assert.strictEqual(backupSandbox.deleteLedger('l_a'), true);
+assert.strictEqual(backupSandbox.state.activeLedgerId, 'l_b');
+assert.strictEqual(backupSandbox.state.deletedLedgers.length, 1, '删除当前账本后回收站不能丢失');
+assert.strictEqual(backupSandbox.state.deletedLedgers[0].id, 'l_a');
+assert.strictEqual(backupSandbox.state.deletedLedgers[0].ledger.records.length, 1);
+assert.strictEqual(JSON.parse(backupSandbox.savedJson).deletedLedgers.length, 1, '持久化状态应包含顶层回收站');
+assert(backupSandbox.toasts.some(function(t){ return t.includes('已移入回收站'); }));
+assert.strictEqual(backupSandbox.ledgerRestore('l_a'), true);
+assert.strictEqual(backupSandbox.state.activeLedgerId, 'l_a');
+assert.strictEqual(backupSandbox.state.deletedLedgers.length, 0);
+assert.strictEqual(backupSandbox.state.records.length, 1);
+
+// 9.2 删除账本保存失败：账本与回收站原样回滚，不提示成功
+setupTwoLedgers();
+backupSandbox.failSave = true;
+assert.strictEqual(backupSandbox.deleteLedger('l_a'), false);
+assert.strictEqual(backupSandbox.state.ledgers.length, 2);
+assert.strictEqual(backupSandbox.state.activeLedgerId, 'l_a');
+assert.strictEqual(backupSandbox.state.deletedLedgers.length, 0);
+assert.strictEqual(backupSandbox.toasts.some(function(t){ return t.includes('已移入回收站'); }), false);
+
+// 9.3 切换账本保存失败：停留在原账本
+setupTwoLedgers();
+backupSandbox.failSave = true;
+assert.strictEqual(backupSandbox.switchLedger('l_b'), false);
+assert.strictEqual(backupSandbox.state.activeLedgerId, 'l_a');
+backupSandbox.failSave = false;
+assert.strictEqual(backupSandbox.switchLedger('l_b'), true);
+assert.strictEqual(backupSandbox.state.activeLedgerId, 'l_b');
+
+// 9.3b 新建账本保存失败：不留下新账本；成功时创建并切换
+backupSandbox.LEDGER_TEMPLATES = [{ id: 'daily', name: '日常账本', icon: '🏠', cats: { expense: [], income: [] } }];
+setupTwoLedgers();
+backupSandbox.failSave = true;
+assert.strictEqual(backupSandbox.createLedger('新账本', 'daily'), false);
+assert.strictEqual(backupSandbox.state.ledgers.length, 2, '创建失败不应留下新账本');
+assert.strictEqual(backupSandbox.state.activeLedgerId, 'l_a');
+backupSandbox.failSave = false;
+assert.strictEqual(backupSandbox.createLedger('新账本', 'daily'), true);
+assert.strictEqual(backupSandbox.state.ledgers.length, 3);
+assert.strictEqual(backupSandbox.state.ledgers.find(function(l){ return l.id === backupSandbox.state.activeLedgerId; }).name, '新账本');
+
+// 9.4 旧数据兼容：meta.deletedLedgers 读取时合并到顶层并清空 meta 副本
+const legacyStore = new Map();
+legacyStore.set('lizi_ledger_v1', JSON.stringify({
+  version: 4, activeLedgerId: 'l_a',
+  ledgers: [
+    { id: 'l_a', name: 'A', icon: '🏠', template: 'daily', budget: 0, records: [],
+      meta: { deletedLedgers: [{ id: 'l_old', deletedAt: 1700000000000, ledger: { id: 'l_old', name: '旧账本', records: [], meta: {} } }] } },
+    { id: 'l_b', name: 'B', icon: '📒', template: 'daily', budget: 0, records: [], meta: {} }
+  ]
+}));
+backupSandbox.localStorage = {
+  getItem: function(k){ return legacyStore.has(k) ? legacyStore.get(k) : null; },
+  setItem: function(k, v){ legacyStore.set(k, String(v)); }
+};
+vm.runInContext('corruptStateNotice = null;', backupSandbox);
+const legacyState = backupSandbox.loadState();
+assert.strictEqual(legacyState.deletedLedgers.length, 1);
+assert.strictEqual(legacyState.deletedLedgers[0].id, 'l_old');
+assert.strictEqual(legacyState.ledgers[0].meta.deletedLedgers.length, 0);
+
+// 9.5 状态损坏：原始数据隔离备份后才允许保存覆盖
+const corruptStore = new Map();
+corruptStore.set('lizi_ledger_v1', '{broken json');
+backupSandbox.localStorage = {
+  getItem: function(k){ return corruptStore.has(k) ? corruptStore.get(k) : null; },
+  setItem: function(k, v){ corruptStore.set(k, String(v)); }
+};
+backupSandbox.state = backupSandbox.loadState();
+assert.strictEqual(backupSandbox.corruptStateNotice.quarantined, true);
+const quarantineKey = backupSandbox.corruptStateNotice.key;
+assert(quarantineKey.indexOf('lizi_ledger_corrupt_') === 0);
+assert.strictEqual(corruptStore.get(quarantineKey), '{broken json');
+assert.strictEqual(corruptStore.get('lizi_ledger_v1'), '{broken json', '隔离后、保存前原 key 不应被改动');
+backupSandbox.state.deletedLedgers = [{ id: 'l_bin', deletedAt: 1700000000000, ledger: { id: 'l_bin', name: '回收站账本', records: [], meta: {} } }];
+assert.strictEqual(backupSandbox.realSave(), true);
+assert.strictEqual(JSON.parse(corruptStore.get('lizi_ledger_v1')).deletedLedgers.length, 1, '真实 save() 应把回收站写到顶层');
+assert.strictEqual(corruptStore.get(quarantineKey), '{broken json', '保存新状态后隔离备份仍保留');
+assert.strictEqual(JSON.parse(corruptStore.get('lizi_ledger_v1')).ledgers.length, 1);
+
+// 9.6 隔离失败：禁止保存覆盖原始损坏数据
+const stuckStore = new Map();
+stuckStore.set('lizi_ledger_v1', '{broken json');
+backupSandbox.localStorage = {
+  getItem: function(k){ return stuckStore.has(k) ? stuckStore.get(k) : null; },
+  setItem: function(k, v){
+    if (k.indexOf('lizi_ledger_corrupt_') === 0) throw new Error('quota');
+    stuckStore.set(k, String(v));
+  }
+};
+backupSandbox.state = backupSandbox.loadState();
+assert.strictEqual(backupSandbox.corruptStateNotice.quarantined, false);
+backupSandbox.toasts = [];
+assert.strictEqual(backupSandbox.realSave(), false);
+assert.strictEqual(stuckStore.get('lizi_ledger_v1'), '{broken json', '隔离失败时不得覆盖原始数据');
+assert(backupSandbox.toasts.some(function(t){ return t.includes('已暂停保存'); }));
+vm.runInContext('corruptStateNotice = null;', backupSandbox);
+
+// 9.7 导入资源上限：文件大小、CSV 行/列/单元格、XLSX 解压与声明大小
+const importSandbox = { TextDecoder, Blob, Response, DecompressionStream };
+vm.createContext(importSandbox);
+vm.runInContext([
+  extractConst(appScript, 'IMPORT_MAX_FILE_BYTES'),
+  extractConst(appScript, 'IMPORT_MAX_ROWS'),
+  extractConst(appScript, 'IMPORT_MAX_COLS'),
+  extractConst(appScript, 'IMPORT_MAX_CELL_CHARS'),
+  extractConst(appScript, 'XLSX_MAX_ENTRY_BYTES'),
+  extractConst(appScript, 'XLSX_MAX_TOTAL_BYTES'),
+  extractConst(appScript, 'XLSX_MAX_ENTRIES'),
+  extractFunction(appScript, 'importFileTooLarge'),
+  extractFunction(appScript, 'parseCSVText'),
+  extractFunction(appScript, 'inflateRaw').replace('function inflateRaw', 'async function inflateRaw'),
+  extractFunction(appScript, 'unzipXlsx').replace('function unzipXlsx', 'async function unzipXlsx')
+].join('\n'), importSandbox);
+assert.strictEqual(importSandbox.importFileTooLarge({ size: 20 * 1024 * 1024 + 1 }), true);
+assert.strictEqual(importSandbox.importFileTooLarge({ size: 20 * 1024 * 1024 }), false);
+assert.deepStrictEqual(JSON.parse(JSON.stringify(importSandbox.parseCSVText('a,b\n1,2'))), [['a', 'b'], ['1', '2']]);
+assert.throws(function(){ importSandbox.parseCSVText('a\n'.repeat(50001)); }, /行数过多/);
+assert.throws(function(){ importSandbox.parseCSVText(new Array(65).fill('x').join(',')); }, /列数过多/);
+assert.throws(function(){ importSandbox.parseCSVText('x'.repeat(100001)); }, /单元格内容过长/);
+
+function craftZipWithDeclaredSize(uncompSize) {
+  const name = Buffer.from('xl/worksheets/sheet1.xml', 'utf8');
+  const local = Buffer.alloc(30 + name.length);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(8, 8);
+  local.writeUInt16LE(name.length, 26);
+  name.copy(local, 30);
+  const central = Buffer.alloc(46 + name.length);
+  central.writeUInt32LE(0x02014b50, 0);
+  central.writeUInt16LE(8, 10);
+  central.writeUInt32LE(0, 20);
+  central.writeUInt32LE(uncompSize, 24);
+  central.writeUInt16LE(name.length, 28);
+  central.writeUInt32LE(0, 42);
+  name.copy(central, 46);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(central.length, 12);
+  eocd.writeUInt32LE(local.length, 16);
+  return Buffer.concat([local, central, eocd]);
+}
+
+(async function(){
+  const zlib = require('zlib');
+  const deflated = zlib.deflateRawSync(Buffer.alloc(200000, 65));
+  await assert.rejects(
+    importSandbox.inflateRaw(new Uint8Array(deflated), 10000),
+    /解压后内容过大/,
+    'inflateRaw 必须在解压过程中 enforcing 上限'
+  );
+  const inflated = await importSandbox.inflateRaw(new Uint8Array(deflated), 300000);
+  assert.strictEqual(inflated.length, 200000);
+  await assert.rejects(
+    importSandbox.unzipXlsx(new Uint8Array(craftZipWithDeclaredSize(100 * 1024 * 1024))),
+    /解压后内容过大/,
+    'XLSX 声明解压大小超限应在读取条目前拒绝'
+  );
+  console.log('HTML import limit checks passed');
+})().catch(function(e){ console.error(e); process.exit(1); });
+
+// 9.8 信任边界：安全 CSP 指令、测试钩子默认关闭、PDF 上限已接入
+assert(html.includes('http-equiv="Content-Security-Policy"'), '缺少 CSP meta');
+assert(html.includes("object-src 'none'"), 'CSP 应禁用 object');
+assert(html.includes("base-uri 'none'"), 'CSP 应禁用 base 改写');
+assert(html.includes('lizi_debug_hooks'), '测试钩子应由显式开关门控');
+assert(html.includes('if (liziTestHooksEnabled)'), 'window.__lizi 不应无条件暴露');
+assert(html.includes('pdf.numPages > PDF_MAX_PAGES'), 'PDF 页数上限未接入');
+assert(html.includes('textItemTotal > PDF_MAX_TEXT_ITEMS'), 'PDF 文本项上限未接入');
+assert(html.includes('importFileTooLarge(file)'), 'Excel/CSV/PDF 入口文件大小上限未接入');
+console.log('HTML review top5 checks passed');

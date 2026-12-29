@@ -226,6 +226,25 @@ class RepositoryIntegrityTests(unittest.TestCase):
             self.assertIn(item, html, f"Missing FX frontend guardrail: {item}")
         self.assertNotIn("api.frankfurter.app", html, "Use the current official api.frankfurter.dev endpoint")
 
+    def test_review_top5_guardrails_remain_present(self):
+        html = CANONICAL_HTML.read_text(encoding="utf-8")
+        for item in [
+            'http-equiv="Content-Security-Policy"',
+            "object-src 'none'",
+            "base-uri 'none'",
+            "lizi_debug_hooks",
+            "if (liziTestHooksEnabled)",
+            "CORRUPT_STORE_PREFIX",
+            "quarantineCorruptState",
+            "deletedLedgers: bin",
+            "function deletedLedgerBin()",
+            "IMPORT_MAX_FILE_BYTES",
+            "PDF_MAX_PAGES",
+            "saveOrRollback",
+        ]:
+            self.assertIn(item, html, f"Missing review Top5 guardrail: {item}")
+        self.assertNotIn("此操作不可恢复。')) deleteLedger", html)
+
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed; inline JS syntax check skipped")
     def test_inline_javascript_parses(self):
         html = CANONICAL_HTML.read_text(encoding="utf-8")
