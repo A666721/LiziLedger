@@ -18,6 +18,8 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.MediaStore;
 import android.provider.Settings;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
 import android.speech.RecognizerIntent;
 import android.util.Base64;
 import android.view.View;
@@ -44,6 +46,8 @@ import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.Key;
+import java.security.KeyStore;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -61,6 +65,8 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.PBEKeySpec;
@@ -73,6 +79,10 @@ public class MainActivity extends Activity {
     private static final int REQ_NOTIFY = 1004;
     private static final String ASSET_URL = "file:///android_asset/index.html";
     private static final String PREFS = "lizi_prefs";
+    private static final String PREFS_SECURE = "lizi_secure_prefs";
+    private static final String KEY_AI_API_KEY_ENC = "ai_model_api_key_enc";
+    private static final String AI_KEYSTORE_ALIAS = "lizi_ai_model_api_key";
+    private static final int MAX_AI_API_KEY_CHARS = 4096;
     private static final String KEY_UI_THEME_DARK = "ui_theme_dark";
     private static final String KEY_CLOUD_CUSTOM_HOST = "cloud_custom_host";
     private static final String KEY_WEBDAV_HOST = "webdav_host";
@@ -539,6 +549,104 @@ public class MainActivity extends Activity {
         if (h.length() > 253) return "";
         if (!h.matches("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$")) return "";
         return h;
+    }
+
+    static boolean isValidAiApiKey(String raw) {
+        if (raw == null) return false;
+        String key = raw.trim();
+        if (key.isEmpty() || key.length() > MAX_AI_API_KEY_CHARS) return false;
+        for (int i = 0; i < key.length(); i++) {
+            char ch = key.charAt(i);
+            if (ch < 0x21 || ch > 0x7e) return false;
+        }
+        return true;
+    }
+
+    private SecretKey getOrCreateAiKeystoreKeyLocked() throws Exception {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        if (ks.containsAlias(AI_KEYSTORE_ALIAS)) {
+            Key existing = ks.getKey(AI_KEYSTORE_ALIAS, null);
+            if (existing instanceof SecretKey) return (SecretKey) existing;
+        }
+        KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        kg.init(new KeyGenParameterSpec.Builder(
+                AI_KEYSTORE_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .setRandomizedEncryptionRequired(true)
+                .build());
+        return kg.generateKey();
+    }
+
+    private synchronized boolean saveAiApiKeySecure(String rawKey) {
+        String key = rawKey == null ? "" : rawKey.trim();
+        if (!isValidAiApiKey(key)) return false;
+        try {
+            SecretKey secretKey = getOrCreateAiKeystoreKeyLocked();
+            byte[] iv = new byte[12];
+            new SecureRandom().nextBytes(iv);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, secretKey, new GCMParameterSpec(128, iv));
+            byte[] ct = cipher.doFinal(key.getBytes(StandardCharsets.UTF_8));
+            byte[] blob = new byte[iv.length + ct.length];
+            System.arraycopy(iv, 0, blob, 0, iv.length);
+            System.arraycopy(ct, 0, blob, iv.length, ct.length);
+            String enc = Base64.encodeToString(blob, Base64.NO_WRAP);
+            return getSharedPreferences(PREFS_SECURE, MODE_PRIVATE).edit()
+                    .putString(KEY_AI_API_KEY_ENC, enc).commit();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private synchronized String getAiApiKeySecure() {
+        SharedPreferences sp = getSharedPreferences(PREFS_SECURE, MODE_PRIVATE);
+        String enc = sp.getString(KEY_AI_API_KEY_ENC, "");
+        if (enc == null || enc.isEmpty()) return "";
+        try {
+            byte[] blob = Base64.decode(enc, Base64.NO_WRAP);
+            if (blob.length < 12 + 16 || blob.length > 8192) {
+                sp.edit().remove(KEY_AI_API_KEY_ENC).commit();
+                return "";
+            }
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            if (!ks.containsAlias(AI_KEYSTORE_ALIAS)) return "";
+            Key existing = ks.getKey(AI_KEYSTORE_ALIAS, null);
+            if (!(existing instanceof SecretKey)) return "";
+            byte[] iv = Arrays.copyOfRange(blob, 0, 12);
+            byte[] ct = Arrays.copyOfRange(blob, 12, blob.length);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, (SecretKey) existing, new GCMParameterSpec(128, iv));
+            String out = new String(cipher.doFinal(ct), StandardCharsets.UTF_8);
+            return isValidAiApiKey(out) ? out : "";
+        } catch (Exception e) {
+            try { sp.edit().remove(KEY_AI_API_KEY_ENC).commit(); } catch (Exception ignored) {}
+            return "";
+        }
+    }
+
+    private synchronized boolean hasAiApiKeySecure() {
+        return isValidAiApiKey(getAiApiKeySecure());
+    }
+
+    private synchronized boolean clearAiApiKeySecure() {
+        boolean ok = true;
+        try {
+            ok = getSharedPreferences(PREFS_SECURE, MODE_PRIVATE).edit()
+                    .remove(KEY_AI_API_KEY_ENC).commit();
+        } catch (Exception e) {
+            ok = false;
+        }
+        try {
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            if (ks.containsAlias(AI_KEYSTORE_ALIAS)) ks.deleteEntry(AI_KEYSTORE_ALIAS);
+        } catch (Exception ignored) {}
+        return ok;
     }
 
     private static String cloudError(String msg) {
@@ -1039,8 +1147,8 @@ public class MainActivity extends Activity {
                 @Override public void run() {
                     try {
                         new AlertDialog.Builder(MainActivity.this)
-                                .setTitle("允许访问云端 OCR 接口？")
-                                .setMessage("即将连接自定义地址：\n" + host + "\n\n只有你主动点击云端识别时，才会把当前账单截图发送到该地址。")
+                                .setTitle("允许访问云端 / AI 接口？")
+                                .setMessage("即将连接自定义地址：\n" + host + "\n\n只有你主动点击云端识别或 AI 重新识别时，才会把当前账单截图发送到该地址。")
                                 .setPositiveButton("允许", new DialogInterface.OnClickListener() {
                                     @Override public void onClick(DialogInterface d, int w) { result[0] = true; latch.countDown(); }
                                 })
@@ -1081,6 +1189,26 @@ public class MainActivity extends Activity {
             if (reqId == null) return "";
             String res = cloudResponses.take(reqId);
             return res == null ? "" : res;
+        }
+
+        @JavascriptInterface
+        public boolean saveAiApiKey(final String key) {
+            return saveAiApiKeySecure(key);
+        }
+
+        @JavascriptInterface
+        public boolean hasAiApiKey() {
+            return hasAiApiKeySecure();
+        }
+
+        @JavascriptInterface
+        public String getAiApiKey() {
+            return getAiApiKeySecure();
+        }
+
+        @JavascriptInterface
+        public boolean clearAiApiKey() {
+            return clearAiApiKeySecure();
         }
 
         @JavascriptInterface

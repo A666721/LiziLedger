@@ -264,6 +264,105 @@ class RepositoryIntegrityTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr[:4000])
         self.assertIn("HTML utility checks passed", result.stdout)
 
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed; AI OCR logic check skipped")
+    def test_ai_ocr_logic(self):
+        script = ROOT / "scripts" / "verify_ai_ocr.js"
+        self.assertTrue(script.is_file(), "Missing AI OCR test script")
+        result = subprocess.run(
+            ["node", str(script)],
+            text=True,
+            capture_output=True,
+            cwd=ROOT,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr[:4000])
+        self.assertIn("AI OCR checks passed", result.stdout)
+
+    def test_ai_vision_incremental_guardrails(self):
+        html = CANONICAL_HTML.read_text(encoding="utf-8")
+        for item in [
+            "const AI_VISION_DEFAULTS =",
+            "function sanitizeAiVisionConfig",
+            "function aiVisionCardHTML",
+            "function aiCallVisionModel",
+            "function aiCompareHTML",
+            "data-ai=\"baseUrl\"",
+            "data-ai=\"model\"",
+            "data-action=\"ai-save-key\"",
+            "data-action=\"ai-clear-key\"",
+            "data-action=\"ocr-ai-retry\"",
+            "data-action=\"ocr-ai-apply\"",
+            "data-action=\"ocr-ai-cancel\"",
+            "AI 重新识别",
+            "OCR.stage = 'ai-compare'",
+            "delete copy.meta.aiVision;",
+            "meta.aiVision = sanitizeAiVisionConfig(meta.aiVision);",
+            "window.LizhiNative.saveAiApiKey(key)",
+            "window.LizhiNative.clearAiApiKey()",
+            "approveCloudHost",
+        ]:
+            self.assertIn(item, html, f"Missing AI vision guardrail: {item}")
+        # AI 配置只允许 baseUrl / model，API Key 不得写入 state、localStorage 或导出备份
+        start = html.index("function sanitizeAiVisionConfig")
+        snippet = html[start:start + 600]
+        self.assertIn("baseUrl", snippet)
+        self.assertIn("model", snippet)
+        self.assertNotIn("apiKey", snippet)
+        # 现有本地 OCR / 云端 OCR 路径必须原样保留（增量开发，不重写）
+        for item in [
+            "Tesseract",
+            "CLOUD_PROVIDERS = { baidu:",
+            "cloudOcrBaidu",
+            "cloudOcrTencent",
+            "cloudOcrCustom",
+            "cloudRetryOcr",
+            "ocr-cloud-retry",
+            "cloudCfgReady",
+        ]:
+            self.assertIn(item, html, f"Existing OCR path was removed: {item}")
+        providers_start = html.index("const CLOUD_PROVIDERS")
+        providers_block = html[providers_start:providers_start + 1200]
+        self.assertIn("baidu", providers_block)
+        self.assertIn("tencent", providers_block)
+        self.assertIn("custom", providers_block)
+        self.assertNotIn("deepseek", providers_block.lower())
+        java = (ROOT / "app/src/main/java/com/lizi/ledger/MainActivity.java").read_text(encoding="utf-8")
+        for item in [
+            'PREFS_SECURE = "lizi_secure_prefs"',
+            "AndroidKeyStore",
+            "KeyGenParameterSpec",
+            "AES/GCM/NoPadding",
+            "isValidAiApiKey",
+            "saveAiApiKeySecure",
+            "getAiApiKeySecure",
+            "clearAiApiKeySecure",
+            "public boolean saveAiApiKey",
+            "public boolean hasAiApiKey",
+            "public String getAiApiKey",
+            "public boolean clearAiApiKey",
+        ]:
+            self.assertIn(item, java, f"Missing AI key secure storage guardrail: {item}")
+        self.assertIn("validatesAiApiKeyInput", (ROOT / "app/src/test/java/com/lizi/ledger/MainActivityHelpersTest.java").read_text(encoding="utf-8"))
+
+    def test_repository_does_not_contain_local_api_key(self):
+        key_file = Path("/home/user/.config/lizi/model-api.key")
+        if not key_file.is_file():
+            self.skipTest("local test key file not present")
+        key = key_file.read_text(encoding="utf-8").strip()
+        if not key:
+            self.skipTest("local test key file empty")
+        for path in ROOT.rglob("*"):
+            if not path.is_file():
+                continue
+            if any(part in {".git", "build", ".gradle"} for part in path.parts):
+                continue
+            if path.stat().st_size > 5 * 1024 * 1024:
+                continue
+            try:
+                text = path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            self.assertNotIn(key, text, f"User API key leaked into {path.relative_to(ROOT)}")
+
 
     def test_audit_hardening_guardrails_are_present(self):
         html = CANONICAL_HTML.read_text(encoding="utf-8")
