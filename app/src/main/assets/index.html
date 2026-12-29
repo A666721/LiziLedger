@@ -2539,6 +2539,7 @@ function loadState(){
   const ledger = newLedgerObject('l_daily', '日常账本', '🏠', 'daily', [], 0, meta);
   return { records: ledger.records, budget: ledger.budget, meta: ledger.meta, ledgers: [ledger], activeLedgerId: ledger.id, deletedLedgers: [] };
 }
+const AI_VISION_DEFAULTS = { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' };
 let state = loadState();
 function save(opts){
   if (corruptStateNotice && !corruptStateNotice.quarantined) {
@@ -4899,7 +4900,6 @@ function renderKeepScroll(){
 }
 
 /* ---------- AI 视觉识别（独立可选，手动触发，不改变现有 OCR 流程） ---------- */
-const AI_VISION_DEFAULTS = { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' };
 function sanitizeAiVisionConfig(src){
   const c = (src && typeof src === 'object' && !Array.isArray(src)) ? src : {};
   return {
@@ -12508,6 +12508,7 @@ window.__lizi = {
   encryptBackupText: encryptBackupText,
   decryptBackupText: decryptBackupText,
   handleOcrFile: handleOcrFile,
+  renderOcr: renderOcr,
   cloudCfg: getCloudCfg,
   save: save,
   cloudCfgReady: cloudCfgReady,
