@@ -375,6 +375,34 @@ class RepositoryIntegrityTests(unittest.TestCase):
             self.assertIn(item, main_java, f"Missing pass2 Java guardrail: {item}")
 
 
+    def test_local_audit_pass3_guardrails(self):
+        html = CANONICAL_HTML.read_text(encoding="utf-8")
+        main_java = MAIN_JAVA.read_text(encoding="utf-8")
+        for item in [
+            "MAX_BACKUP_FILE_BYTES: 32 * 1024 * 1024",
+            "MAX_BACKUP_PAYLOAD_CHARS: 32 * 1024 * 1024",
+            "MAX_BACKUP_JSON_BYTES: 28 * 1024 * 1024",
+            "MAX_WEBDAV_RESPONSE_BYTES: 32 * 1024 * 1024",
+            "if (out.length > IMPORT_LIMITS.MAX_BACKUP_PAYLOAD_CHARS)",
+            "if (rawJson.length > IMPORT_LIMITS.MAX_BACKUP_JSON_BYTES)",
+            "if (new TextEncoder().encode(text).length > IMPORT_LIMITS.MAX_IMPORT_FILE_BYTES)",
+            "if (!saveWebdavConfigFromForm()) return;",
+            "if (added) { const i = hidden.indexOf(id); if (i >= 0) hidden.splice(i, 1); }",
+            "自定义分类最多",
+            "if (prevHids.length) hids.push.apply(hids, prevHids);",
+        ]:
+            if item == "if (prevHids.length) hids.push.apply(hids, prevHids);":
+                item = "hids.push.apply(hids, prevHids);"
+            self.assertIn(item, html, f"Missing pass3 HTML guardrail: {item}")
+        self.assertEqual(html.count("if (!saveWebdavConfigFromForm()) return;"), 3)
+        for item in [
+            "private static final int MAX_WEBDAV_RESPONSE = 32 * 1024 * 1024;",
+            "if (payload.length > MAX_ENCRYPTED_BACKUP_CHARS) return webdavError(\"上传内容过大\");",
+            "远端文件过大（超过 32MB）",
+        ]:
+            self.assertIn(item, main_java, f"Missing pass3 Java guardrail: {item}")
+
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(RepositoryIntegrityTests)
     result = unittest.TextTestRunner(verbosity=2).run(suite)

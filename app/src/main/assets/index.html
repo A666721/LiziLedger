@@ -1967,7 +1967,11 @@ const IMPORT_LIMITS = Object.freeze({
   MAX_PDF_PAGES: 200,
   MIN_BACKUP_ITER: 10000,
   MAX_BACKUP_ITER: 2000000,
-  MAX_BACKUP_CIPHERTEXT: 20 * 1024 * 1024
+  MAX_BACKUP_CIPHERTEXT: 20 * 1024 * 1024,
+  MAX_BACKUP_FILE_BYTES: 32 * 1024 * 1024,
+  MAX_BACKUP_PAYLOAD_CHARS: 32 * 1024 * 1024,
+  MAX_BACKUP_JSON_BYTES: 28 * 1024 * 1024,
+  MAX_WEBDAV_RESPONSE_BYTES: 32 * 1024 * 1024
 });
 
 /* ---------------- 基础工具 ---------------- */
@@ -2058,8 +2062,12 @@ function deleteCategoryFromPicker(type, id){
   if (type !== 'expense' && type !== 'income') return false;
   if (!catExists(type, id)) return false;
   const hidden = getHiddenCats(type);
-  if (hidden.indexOf(id) === -1) hidden.push(id);
-  save();
+  const added = hidden.indexOf(id) === -1;
+  if (added) hidden.push(id);
+  if (!save()) {
+    if (added) { const i = hidden.indexOf(id); if (i >= 0) hidden.splice(i, 1); }
+    return false;
+  }
   return true;
 }
 function catExists(type, id){
@@ -3917,11 +3925,11 @@ function openCatModal(ctx, type){
 }
 function closeCatModal(){ $('#catLayer').classList.remove('show'); catModalCtx = null; }
 function saveCustomCatFromModal(){
-  if (!catModalCtx) return;
+  if (!catModalCtx) return false;
   const type = catModalCtx.type;
   const name = String($('#catNameInput').value || '').replace(/\s+/g, ' ').trim();
-  if (!name) { toast('请输入分类名称'); return; }
-  if (name.length > 8) { toast('分类名称最多 8 个字'); return; }
+  if (!name) { toast('请输入分类名称'); return false; }
+  if (name.length > 8) { toast('分类名称最多 8 个字'); return false; }
   const autoIcon = guessCatIcon(name);
   catModalAutoIcon = autoIcon;
   if (!catModalManual) catModalPick = autoIcon;
@@ -3935,35 +3943,42 @@ function saveCustomCatFromModal(){
   if (exist) {
     let iconUpdated = false;
     if (!catModalManual && exist.icon === '🏷️' && !exist.iconSvg) {
+      const snap = deepClone(state);
       iconUpdated = applyAutoAvatar(getCustomCats(type).filter(c => c.id === exist.id)[0]);
+      if (iconUpdated && !save()) { restoreStateSnapshot(snap); return false; }
     }
-    if (catModalCtx.ctx === 'ocr' && OCR.draft) { OCR.draft.cat = exist.id; if (iconUpdated) save(); renderOcr(); }
-    else if (addState) { addState.cat = exist.id; if (iconUpdated) save(); renderAddSheet(); }
-    else if (iconUpdated) save();
+    if (catModalCtx.ctx === 'ocr' && OCR.draft) OCR.draft.cat = exist.id;
+    else if (addState) addState.cat = exist.id;
+    if (catModalCtx.ctx === 'ocr' && OCR.draft) renderOcr();
+    else if (addState) renderAddSheet();
     closeCatModal();
     toast(iconUpdated ? (autoIcon ? '已更新分类图标 ' + autoIcon + ' ✓' : '已生成专属分类头像 ✓') : '已经有这个分类了，已帮你选中');
-    return;
+    return true;
   }
+  const snap = deepClone(state);
+  const ctx = catModalCtx;
   const hidden = getHiddenCats(type);
   const hiddenMatch = allCatsFor(type).filter(c => c.name === name && hidden.indexOf(c.id) !== -1)[0];
   if (hiddenMatch) {
     hidden.splice(hidden.indexOf(hiddenMatch.id), 1);
     applyAutoAvatar(hiddenMatch);
-    if (catModalCtx.ctx === 'ocr' && OCR.draft) { OCR.draft.cat = hiddenMatch.id; save(); renderOcr(); }
-    else if (addState) { addState.cat = hiddenMatch.id; save(); renderAddSheet(); }
-    else save();
-    closeCatModal(); toast('已恢复分类「' + name + '」 ✓'); return;
+    if (!save()) { restoreStateSnapshot(snap); return false; }
+    if (ctx.ctx === 'ocr' && OCR.draft) { OCR.draft.cat = hiddenMatch.id; renderOcr(); }
+    else if (addState) { addState.cat = hiddenMatch.id; renderAddSheet(); }
+    closeCatModal(); toast('已恢复分类「' + name + '」 ✓'); return true;
   }
   const list = getCustomCats(type);
+  if (list.length >= IMPORT_LIMITS.MAX_IMPORT_CUSTOM_CATS) { toast('自定义分类最多 ' + IMPORT_LIMITS.MAX_IMPORT_CUSTOM_CATS + ' 个'); return false; }
   const catColor = CUSTOM_CAT_COLORS[list.length % CUSTOM_CAT_COLORS.length];
   const cat = { id: 'u' + uid().slice(1), name: name, icon: catModalManual ? (catModalPick || '🏷️') : (autoIcon || '🏷️'), color: catColor };
   if (!catModalManual && !autoIcon) cat.iconSvg = catAvatarSvg(name);
   list.push(cat);
-  if (catModalCtx.ctx === 'ocr' && OCR.draft) { OCR.draft.cat = cat.id; save(); renderOcr(); }
-  else if (addState) { addState.cat = cat.id; save(); renderAddSheet(); }
-  else save();
+  if (!save()) { restoreStateSnapshot(snap); return false; }
+  if (ctx.ctx === 'ocr' && OCR.draft) { OCR.draft.cat = cat.id; renderOcr(); }
+  else if (addState) { addState.cat = cat.id; renderAddSheet(); }
   closeCatModal();
   toast('已添加分类「' + name + '」 ✓');
+  return true;
 }
 function payChannelChipsHTML(cur, action){
   return PAY_CHANNELS.map(c =>
@@ -7284,8 +7299,12 @@ document.addEventListener('click', function(e){
       const hids = getHiddenCats(tp);
       if (!hids.length) break;
       const hn = hids.length;
+      const prevHids = hids.slice();
       hids.length = 0;
-      save();
+      if (!save()) {
+        hids.push.apply(hids, prevHids);
+        break;
+      }
       if (catModalCtx.ctx === 'ocr' && OCR.draft) renderOcr();
       else if (addState) renderAddSheet();
       closeCatModal();
@@ -7451,32 +7470,41 @@ document.addEventListener('click', function(e){
     /* 云端 OCR 设置 */
     case 'cloud-toggle': {
       const c = getCloudCfg();
+      const prevEnabled = c.enabled;
       if (!c.enabled) {
         if (!cloudCfgReady(c)) { toast(cloudCfgMissingHint(c)); break; }
-        c.enabled = true; save(); renderKeepScroll();
-        toast('已开启：本地识别不行时会自动用' + cloudProviderName(c.provider) + '重试');
+        c.enabled = true;
       } else {
-        c.enabled = false; save(); renderKeepScroll();
-        toast('已关闭云端自动兜底，需要时仍可在结果页手动云端重识别');
+        c.enabled = false;
       }
+      if (!save()) { c.enabled = prevEnabled; break; }
+      renderKeepScroll();
+      if (prevEnabled) toast('已关闭云端自动兜底，需要时仍可在结果页手动云端重识别');
+      else toast('已开启：本地识别不行时会自动用' + cloudProviderName(c.provider) + '重试');
       break;
     }
     case 'cloud-provider': {
       const c = getCloudCfg(); const pp = el.dataset.provider || '';
       if (own(CLOUD_PROVIDERS, pp) && pp !== c.provider) {
+        const prevProvider = c.provider, prevEnabled = c.enabled;
         c.provider = pp;
+        let disabledHint = false;
         if (c.enabled && !cloudCfgReady(c)) {
           c.enabled = false;
-          toast('已切到' + cloudProviderName(pp) + '，填好凭据后再开启自动兜底');
+          disabledHint = true;
         }
-        save(); renderKeepScroll();
+        if (!save()) { c.provider = prevProvider; c.enabled = prevEnabled; break; }
+        renderKeepScroll();
+        if (disabledHint) toast('已切到' + cloudProviderName(pp) + '，填好凭据后再开启自动兜底');
       }
       break;
     }
     case 'cloud-baidu-variant': {
       const c = getCloudCfg();
+      const prevVariant = c.baiduVariant;
       c.baiduVariant = el.dataset.variant === 'accurate_basic' ? 'accurate_basic' : 'general_basic';
-      save(); renderKeepScroll();
+      if (!save()) { c.baiduVariant = prevVariant; break; }
+      renderKeepScroll();
       break;
     }
     /* 图片识别 */
@@ -7588,9 +7616,12 @@ document.addEventListener('input', function(e){
   if (t.id === 'addRemark' && addState) { addState.remark = t.value; return; }
   if (t.dataset.cloud) {
     const cc = getCloudCfg();
-    cc[t.dataset.cloud] = t.value;
+    const key = t.dataset.cloud;
+    const prevVal = cc[key], prevEnabled = cc.enabled;
+    cc[key] = t.value;
     if (cc.enabled && !cloudCfgReady(cc)) cc.enabled = false;
-    save(); syncCloudStatusUI();
+    if (!save()) { cc[key] = prevVal; cc.enabled = prevEnabled; }
+    syncCloudStatusUI();
     return;
   }
   if (t.dataset.ocr && OCR.draft) {
@@ -8979,8 +9010,10 @@ async function webCryptoEncrypt(plain, password){
 async function webCryptoDecrypt(payload, password){
   if (!hasWebCrypto()) throw new Error('当前环境不支持解密备份');
   const body = String(payload || '').slice('LIZI-ENC1:'.length);
-  if (body.length > 32 * 1024 * 1024) throw new Error('加密备份内容过大，已取消导入');
-  const obj = JSON.parse(atob(body));
+  if (body.length > IMPORT_LIMITS.MAX_BACKUP_PAYLOAD_CHARS) throw new Error('加密备份内容过大，已取消导入');
+  const rawJson = atob(body);
+  if (rawJson.length > IMPORT_LIMITS.MAX_BACKUP_JSON_BYTES) throw new Error('加密备份内容过大，已取消导入');
+  const obj = JSON.parse(rawJson);
   if (!obj || typeof obj !== 'object' || obj.v !== 1 || obj.kdf !== 'PBKDF2-SHA256') throw new Error('加密备份格式不支持');
   const iter = Number(obj.iter);
   if (!Number.isInteger(iter) || iter < IMPORT_LIMITS.MIN_BACKUP_ITER || iter > IMPORT_LIMITS.MAX_BACKUP_ITER) throw new Error('加密备份参数无效');
@@ -8995,12 +9028,16 @@ async function webCryptoDecrypt(payload, password){
   return dec.decode(plain);
 }
 async function encryptBackupText(plain, password){
+  let out = '';
   if (window.LizhiNative && typeof window.LizhiNative.encryptBackupText === 'function') {
     const r = window.LizhiNative.encryptBackupText(password, plain);
-    if (typeof r === 'string' && r.indexOf('LIZI-ENC1:') === 0) return r;
-    throw new Error('加密失败');
+    if (typeof r === 'string' && r.indexOf('LIZI-ENC1:') === 0) out = r;
+    else throw new Error('加密失败');
+  } else {
+    out = await webCryptoEncrypt(plain, password);
   }
-  return webCryptoEncrypt(plain, password);
+  if (out.length > IMPORT_LIMITS.MAX_BACKUP_PAYLOAD_CHARS) throw new Error('备份内容过大，无法加密导出');
+  return out;
 }
 async function decryptBackupText(payload, password){
   if (window.LizhiNative && typeof window.LizhiNative.decryptBackupText === 'function') {
@@ -9078,8 +9115,10 @@ function setWebdavStatus(msg){
 function saveWebdavConfigFromForm(){
   const url = String(($('#webdavUrl') || {}).value || '').trim();
   const user = String(($('#webdavUser') || {}).value || '').trim();
+  const prev = state.meta.webdav;
   state.meta.webdav = { url: url, user: user };
-  save();
+  if (!save()) { state.meta.webdav = prev; return false; }
+  return true;
 }
 function webdavRequest(method, url, user, pass, body){
   return new Promise(function(resolve, reject){
@@ -9105,9 +9144,44 @@ function webdavRequest(method, url, user, pass, body){
       }, 50000);
     } else {
       const headers = {};
+      const limit = IMPORT_LIMITS.MAX_WEBDAV_RESPONSE_BYTES;
       if (user || pass) { try { headers['Authorization'] = 'Basic ' + utf8ToBase64(user + ':' + pass); } catch(e) {} }
       fetch(url, { method: method, headers: headers, body: body == null ? undefined : body })
-        .then(function(r){ return r.text().then(function(t){ resolve({ ok: true, status: r.status, body: t }); }); })
+        .then(function(r){
+          if (r.body && typeof r.body.getReader === 'function') {
+            const reader = r.body.getReader();
+            const chunks = [];
+            let total = 0;
+            const pump = function(){
+              return reader.read().then(function(step){
+                if (step.done) {
+                  const all = new Uint8Array(total);
+                  let off = 0;
+                  chunks.forEach(function(c){ all.set(c, off); off += c.length; });
+                  resolve({ ok: true, status: r.status, body: new TextDecoder('utf-8').decode(all) });
+                  return;
+                }
+                const chunk = step.value;
+                if (chunk && chunk.length) {
+                  total += chunk.length;
+                  if (total > limit) {
+                    try { const cp = reader.cancel(); if (cp && typeof cp.catch === 'function') cp.catch(function(){}); } catch (e) {}
+                    resolve({ ok: false, status: 0, body: '', error: '远端文件过大（超过 32MB）' });
+                    return;
+                  }
+                  chunks.push(chunk);
+                }
+                return pump();
+              });
+            };
+            pump().catch(function(e){ resolve({ ok: false, status: 0, body: '', error: e && e.message ? e.message : '网络请求失败' }); });
+          } else {
+            return r.text().then(function(t){
+              if (t && t.length > limit) resolve({ ok: false, status: 0, body: '', error: '远端文件过大（超过 32MB）' });
+              else resolve({ ok: true, status: r.status, body: t });
+            });
+          }
+        })
         .catch(function(e){ resolve({ ok: false, status: 0, body: '', error: e && e.message ? e.message : '网络请求失败' }); });
     }
   });
@@ -9158,7 +9232,7 @@ async function decryptPendingBackup(){
   } catch(e) { toast('导入失败：' + (e && e.message ? e.message : '数据格式不正确')); }
 }
 async function webdavUpload(){
-  saveWebdavConfigFromForm();
+  if (!saveWebdavConfigFromForm()) return;
   const url = state.meta.webdav.url;
   const user = state.meta.webdav.user;
   const pass = String(($('#webdavPass') || {}).value || '');
@@ -9180,7 +9254,7 @@ async function webdavUpload(){
   } catch(e) { setWebdavStatus('上传失败：' + (e && e.message ? e.message : '网络错误')); }
 }
 async function webdavRestore(){
-  saveWebdavConfigFromForm();
+  if (!saveWebdavConfigFromForm()) return;
   const url = state.meta.webdav.url;
   const user = state.meta.webdav.user;
   const pass = String(($('#webdavPass') || {}).value || '');
@@ -9204,7 +9278,7 @@ async function webdavRestore(){
   } catch(e) { setWebdavStatus('恢复失败：' + (e && e.message ? e.message : '密码错误或数据无效')); }
 }
 async function webdavTest(){
-  saveWebdavConfigFromForm();
+  if (!saveWebdavConfigFromForm()) return;
   const url = state.meta.webdav.url;
   if (!/^https:\/\//i.test(url)) { toast('请先填写 https:// 开头的 WebDAV 文件地址'); return; }
   setWebdavStatus('正在测试连接…');
@@ -9494,11 +9568,12 @@ function mergeBackupObject(d){
 }
 function importDataFileV197(file){
   if (!file) return;
-  if (file.size && file.size > 20 * 1024 * 1024) { toast('备份文件太大（超过 20MB），已取消导入'); return; }
+  if (file.size && file.size > IMPORT_LIMITS.MAX_BACKUP_FILE_BYTES) { toast('备份文件太大（超过 32MB），已取消导入'); return; }
   const reader = new FileReader();
   reader.onload = function(){
     const text = String(reader.result || '').trim();
     if (text.indexOf('LIZI-ENC1:') === 0) {
+      if (text.length > IMPORT_LIMITS.MAX_BACKUP_PAYLOAD_CHARS) { toast('加密备份内容过大，已取消导入'); return; }
       pendingEncryptedBackup = text;
       ui.tool = 'backup';
       renderToolPage();
@@ -9506,6 +9581,7 @@ function importDataFileV197(file){
       toast('已选择加密备份，请输入密码解密');
       return;
     }
+    if (new TextEncoder().encode(text).length > IMPORT_LIMITS.MAX_IMPORT_FILE_BYTES) { toast('备份文件太大（超过 20MB），已取消导入'); return; }
     try {
       const d = JSON.parse(text);
       mergeBackupObject(d);
@@ -10987,20 +11063,32 @@ function apiStartServer(){
 }
 function apiToggleApi(){
   const c = apiCfg();
+  const prev = { enabled: c.enabled, port: c.port, token: c.token };
+  const n = apiNative();
   if (c.enabled) {
-    const n = apiNative();
+    c.enabled = false;
+    if (!save()) { Object.assign(c, prev); renderToolPage(); render(); return; }
     if (n) { try { n.stopLocalApi(); } catch (e) {} }
-    c.enabled = false; apiRuntime = { running: false, port: 0 };
-    save(); renderToolPage(); render();
+    apiRuntime = { running: false, port: 0 };
+    renderToolPage(); render();
     toast('已关闭本地 API 服务');
     return;
   }
   const res = apiStartServer();
   if (!res.ok) {
+    Object.assign(c, prev);
+    apiRuntime = { running: false, port: 0 };
     const msg = res.error === 'secure_random_unavailable' ? '当前环境不支持安全随机数，无法生成 API Token' : (res.error || '未知错误');
     toast('启动失败：' + msg); renderToolPage(); return;
   }
-  c.enabled = true; save(); renderToolPage(); render();
+  c.enabled = true;
+  if (!save()) {
+    Object.assign(c, prev);
+    if (n) { try { n.stopLocalApi(); } catch (e) {} }
+    apiRuntime = { running: false, port: 0 };
+    renderToolPage(); render(); return;
+  }
+  renderToolPage(); render();
   toast('本地 API 已开启：http://127.0.0.1:' + c.port);
 }
 function apiSavePort(){
@@ -11008,22 +11096,33 @@ function apiSavePort(){
   const p = parseInt((inp || {}).value, 10);
   if (!(p >= 1024 && p <= 65535)) { toast('端口需在 1024-65535 之间'); return; }
   const c = apiCfg();
+  const prev = { enabled: c.enabled, port: c.port, token: c.token };
   const was = c.enabled;
   const n = apiNative();
   if (was && n) { try { n.stopLocalApi(); } catch (e) {} }
   c.port = p; apiRuntime = { running: false, port: 0 };
+  let startFailed = false;
   if (was) {
     const res = apiStartServer();
     if (!res.ok) {
       c.enabled = false;
-      toast(res.error === 'secure_random_unavailable' ? '当前环境不支持安全随机数，服务未启动' : '端口可能被占用，服务未启动');
+      startFailed = true;
     }
   }
-  save(); renderToolPage(); render();
-  toast('端口已保存');
+  if (!save()) {
+    Object.assign(c, prev);
+    if (n) { try { n.stopLocalApi(); } catch (e) {} }
+    apiRuntime = { running: false, port: 0 };
+    if (was) { try { apiStartServer(); } catch (e) {} }
+    renderToolPage(); render(); return;
+  }
+  renderToolPage(); render();
+  if (startFailed) toast('端口可能被占用，服务未启动');
+  else toast('端口已保存');
 }
 function apiRegenToken(){
   const c = apiCfg();
+  const prev = { enabled: c.enabled, port: c.port, token: c.token };
   let token = '';
   try { token = apiNewToken(); } catch (e) {
     toast('当前环境不支持安全随机数，无法生成 API Token');
@@ -11037,7 +11136,14 @@ function apiRegenToken(){
     const res = apiStartServer();
     if (!res.ok) c.enabled = false;
   }
-  save(); renderToolPage(); render();
+  if (!save()) {
+    Object.assign(c, prev);
+    if (n) { try { n.stopLocalApi(); } catch (e) {} }
+    apiRuntime = { running: false, port: 0 };
+    if (prev.enabled && n) { try { apiStartServer(); } catch (e) {} }
+    renderToolPage(); render(); return;
+  }
+  renderToolPage(); render();
   toast('Token 已更新' + (c.enabled ? '，服务已重启' : ''));
 }
 function apiInit(){
@@ -11585,9 +11691,9 @@ document.addEventListener('click', function(e){
         const v = parseFloat(inp.value);
         if (isFinite(v) && v > 0) map[inp.dataset.catBudget] = Math.round(v * 100);
       });
-      state.meta.catBudgets = map;
-      state.meta.alertState = {};
-      save(); renderToolPage(); render(); toast('分类预算已保存');
+      const ok = commitStateChange(function(){ state.meta.catBudgets = map; state.meta.alertState = {}; });
+      renderToolPage(); render();
+      if (ok) toast('分类预算已保存');
       break;
     }
     case 'backup-export-encrypted': exportEncryptedData(); break;

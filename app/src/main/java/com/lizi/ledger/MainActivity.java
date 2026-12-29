@@ -80,7 +80,7 @@ public class MainActivity extends Activity {
     private static final String ENC_PREFIX = "LIZI-ENC1:";
     private static final int PBKDF2_ITER = 120000;
     private static final int MAX_CLOUD_RESPONSE = 2 * 1024 * 1024;
-    private static final int MAX_WEBDAV_RESPONSE = 8 * 1024 * 1024;
+    private static final int MAX_WEBDAV_RESPONSE = 32 * 1024 * 1024;
     private static final int MAX_ENCRYPTED_BACKUP_CHARS = 32 * 1024 * 1024;
     private static final int MAX_ENCRYPTED_BACKUP_JSON_BYTES = 28 * 1024 * 1024;
     private static final int MAX_BACKUP_CIPHERTEXT_BYTES = 20 * 1024 * 1024;
@@ -678,6 +678,7 @@ public class MainActivity extends Activity {
             }
             if (m.equals("PUT")) {
                 byte[] payload = (body == null ? "" : body).getBytes(StandardCharsets.UTF_8);
+                if (payload.length > MAX_ENCRYPTED_BACKUP_CHARS) return webdavError("上传内容过大");
                 conn.setDoOutput(true);
                 conn.setFixedLengthStreamingMode(payload.length);
                 conn.setRequestProperty("Content-Type", "text/plain; charset=utf-8");
@@ -699,7 +700,7 @@ public class MainActivity extends Activity {
                     int n, total = 0;
                     while ((n = is.read(buf)) != -1) {
                         total += n;
-                        if (total > MAX_WEBDAV_RESPONSE) return webdavError("远端文件过大（超过 8MB）");
+                        if (total > MAX_WEBDAV_RESPONSE) return webdavError("远端文件过大（超过 32MB）");
                         bos.write(buf, 0, n);
                     }
                     text = bos.toString("UTF-8");
