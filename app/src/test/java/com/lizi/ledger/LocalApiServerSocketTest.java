@@ -127,6 +127,32 @@ public class LocalApiServerSocketTest {
         }
     }
 
+    @Test public void unauthorizedRequestIsRejectedBeforeReadingBody() throws Exception {
+        FakeBridge bridge = new FakeBridge();
+        int port = freeLoopbackPort();
+        LocalApiServer server = new LocalApiServer(new LocalApiServer.VersionProvider() {
+            @Override public String versionName() { return "9.9.9"; }
+        }, port, TOKEN, bridge, 500);
+        assertTrue(server.start());
+        try {
+            try (Socket socket = new Socket()) {
+                socket.connect(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 2000);
+                OutputStream out = socket.getOutputStream();
+                out.write(("POST /api/records HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                        + "Content-Length: 100\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                RawResponse response = readResponse(socket);
+                assertEquals(401, response.status);
+                assertTrue(response.body.contains("\"error\":\"unauthorized\""));
+            }
+            assertEquals(0, bridge.calls.get());
+            RawResponse health = send(port, "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+            assertEquals(200, health.status);
+        } finally {
+            server.stop();
+        }
+    }
+
     @Test public void incompleteBodyReturns400WithoutCallingBridge() throws Exception {
         FakeBridge bridge = new FakeBridge();
         int port = freeLoopbackPort();
