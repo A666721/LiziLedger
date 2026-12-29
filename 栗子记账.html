@@ -2063,7 +2063,10 @@ function deleteCategoryFromPicker(type, id){
   if (!catExists(type, id)) return false;
   const hidden = getHiddenCats(type);
   const added = hidden.indexOf(id) === -1;
-  if (added) hidden.push(id);
+  if (added) {
+    if (hidden.length >= 200) { toast('已删除分类数量已达上限（200 个）'); return false; }
+    hidden.push(id);
+  }
   if (!save()) {
     if (added) { const i = hidden.indexOf(id); if (i >= 0) hidden.splice(i, 1); }
     return false;
@@ -2119,7 +2122,7 @@ function rememberCard(acct){
   if (!isCardAcct(a)) return;
   if (!/银行|农商行|信用社|储蓄卡|借记卡|信用卡|工资卡|尾号|\(\d{4}\)/.test(a)) return;
   const cards = getCards();
-  if (cards.indexOf(a) === -1) cards.push(a);
+  if (cards.indexOf(a) === -1 && cards.length < 100) cards.push(a);
 }
 function payDisplay(r){
   const ch = isPayId(r && r.pay) ? PAY_MAP[r.pay] : null;
@@ -4087,6 +4090,7 @@ function refreshToolPageIfOpen(){
 }
 function saveAdd(){
   if (!addState) return;
+  if (!addState.id && (state.records || []).length >= 50000) { toast('流水已达 50000 条上限'); return; }
   const cents = Math.round(parseFloat(addState.amtStr || '0') * 100);
   if (!cents || cents <= 0 || !isFinite(cents)) { toast('请输入正确的金额'); return; }
   if (cents > 9000000000000) { toast('金额太大'); return; }
@@ -4130,7 +4134,7 @@ function saveAdd(){
         r.type = 'transfer'; r.cat = 'transfer'; r.amount = cents; r.date = addState.date; r.time = time; r.note = note;
         if (remark) r.remark = remark; else delete r.remark;
         if (tags.length) r.tags = tags; else delete r.tags;
-        r.fromAcct = fromAcct; r.toAcct = toAcct; r.pay = ''; r.payAcct = ''; delete r.extId2;
+        r.fromAcct = fromAcct; r.toAcct = toAcct; r.pay = ''; r.payAcct = ''; delete r.extId2; delete r.split;
         if (!r.extId || /^h:/.test(String(r.extId))) r.extId = recFingerprint(r);
       }
     } else {
@@ -5886,6 +5890,7 @@ function batchSaveAllOcr(){
     if (!confirm('⚠️ 发现 ' + dups.length + ' 笔疑似重复，将跳过这些，只入账其余 ' + accepted.length + ' 笔：\n\n' + lines + more + '\n\n（如果想保留其中某笔，可点「取消」后逐笔点开核对单笔入账）')) return;
   }
   if (!accepted.length) return;
+  if ((state.records || []).length + accepted.length > 50000) { toast('流水已达 50000 条上限，无法继续入账'); return; }
   const snap = deepClone(state);
   let savedNow = 0;
   accepted.forEach(function(x){
@@ -5993,6 +5998,7 @@ function saveOcrRecord(){
   if (dupM) {
     if (!confirm('⚠️ 疑似重复账单\n\n这笔和已有记录很像，可能是同一笔：\n' + dupMatchLabel(dupM) + '\n\n确定不是重复、还要再记一笔吗？')) return;
   }
+  if ((state.records || []).length >= 50000) { toast('流水已达 50000 条上限'); return; }
   const snap = deepClone(state);
   state.records.push(rec);
   rememberCard(rec.payAcct);
@@ -6215,7 +6221,10 @@ function saveCardFromModal(){
   if (v.length < 2 || v.length > 24 || !/[\u4e00-\u9fa5]{2,}/.test(v)) { toast('请输入正确的银行卡名称，如：邮储银行储蓄卡(8436)'); return; }
   const cards = getCards();
   const wasNew = cards.indexOf(v) === -1;
-  if (wasNew) cards.push(v);
+  if (wasNew) {
+    if (cards.length >= 100) { toast('银行卡最多 100 张'); return false; }
+    cards.push(v);
+  }
   if (!save()) {
     if (wasNew) { const i = cards.indexOf(v); if (i >= 0) cards.splice(i, 1); }
     return false;
@@ -7118,6 +7127,7 @@ function confirmExcelImport(mode){
   const toAdd = rows.filter(function(r){ return all || !r._dupId; });
   const skippedDup = rows.length - toAdd.length;
   if (!toAdd.length && !xfers.length) { toast('没有导入新记录'); return; }
+  if ((state.records || []).length + toAdd.length > 50000) { toast('流水已达 50000 条上限，请减少导入行数'); return; }
   const snap = deepClone(state);
   let merged = 0;
   xfers.forEach(function(p){
@@ -7863,6 +7873,7 @@ function sanitizeMembersValue(src){
     if (me) me.isMe = true;
     else out.unshift({ id: 'me', name: '我', isMe: true });
   }
+  if (out.length > 100) out.length = 100;
   return out;
 }
 function sanitizeSettlementItem(s){
@@ -8219,6 +8230,7 @@ function switchLedger(id){
 }
 
 function createLedger(name, templateId){
+  if ((state.ledgers || []).length >= 50) { toast('账本最多 50 个'); return false; }
   const tpl = LEDGER_TEMPLATES.find(function(t){ return t.id === templateId; }) || LEDGER_TEMPLATES[0];
   const nm = String(name || '').trim().slice(0, 12) || tpl.name;
   const custom = {
@@ -8489,6 +8501,7 @@ function confirmRecurring(id){
   const snap = deepClone(state);
   const ext = 'rec:' + rule.id + ':' + rule.nextDate;
   if (!state.records.some(function(r){ return r.extId === ext; })) {
+    if ((state.records || []).length >= 50000) { toast('流水已达 50000 条上限'); return false; }
     state.records.push(recurringRecord(rule, rule.nextDate));
   }
   rule.lastGeneratedDate = rule.nextDate;
@@ -8723,6 +8736,7 @@ function submitDebtPayment(id){
   if (amount <= 0) return false;
   const date = ($('#debtPayDate') || {}).value || ymd(new Date());
   if (!isValidImportDate(date)) { toast('请选择有效日期'); return false; }
+  if (Array.isArray(d.payments) && d.payments.length >= 500) { toast('单条借贷最多 500 笔还款记录'); return false; }
   const snap = deepClone(state);
   if (!Array.isArray(d.payments)) d.payments = [];
   d.payments.push({ id: 'dp_' + uid(), amount: amount, date: date, note: cleanImportText(($('#debtPayNote') || {}).value || '', 40, true), createdAt: Date.now() });
@@ -10045,6 +10059,7 @@ function aaBuildSplitForAdd(){
   const a = aaReadAddForm();
   const cents = Math.round(parseFloat(addState.amtStr || '0') * 100);
   if (!a || !a.participants.length) { toast('请至少选择 1 位 AA 参与人'); return null; }
+  if (a.participants.length > 50) { toast('AA 参与人最多 50 人'); return null; }
   const preview = { amount: cents, split: { payer: a.payer, participants: a.participants, mode: a.mode, exact: a.exact } };
   if (a.mode === 'exact') {
     const sum = aaSplitAmounts(preview).reduce(function(s, p){ return s + p.amount; }, 0);
@@ -10144,7 +10159,8 @@ function aaAddMember(){
   const name = cleanImportText((inp || {}).value || '', 10, true);
   if (!name) { toast('请输入成员昵称'); return; }
   const members = aaMembers();
-  if (members.some(function(m){ return m.name === name; })) { toast('已有同名成员'); return; }
+  if (members.length >= 100) { toast('成员最多 100 人'); return false; }
+  if (members.some(function(m){ return m.name === name; })) { toast('已有同名成员'); return false; }
   const oldMembers = Array.isArray(state.meta.members) ? state.meta.members.slice() : null;
   const oldParticipants = AA_TOOL_STATE.participants;
   members.push({ id: 'm_' + uid(), name: name, isMe: false });
@@ -10178,8 +10194,9 @@ function aaDelMember(id){
 }
 function aaApplySettlement(from, to, amount){
   const payer = Math.round(Number(amount) || 0);
-  if (!(payer > 0) || from === to) { toast('结算信息不正确'); return; }
-  if (!aaMembers().some(function(m){ return m.id === from; }) || !aaMembers().some(function(m){ return m.id === to; })) { toast('成员不存在'); return; }
+  if (!(payer > 0) || payer > 9000000000000 || from === to) { toast('结算信息不正确'); return false; }
+  if (!aaMembers().some(function(m){ return m.id === from; }) || !aaMembers().some(function(m){ return m.id === to; })) { toast('成员不存在'); return false; }
+  if ((state.meta.settlements || []).length >= 2000) { toast('结算记录最多 2000 条'); return false; }
   const prevList = Array.isArray(state.meta.settlements) ? state.meta.settlements.slice() : null;
   const list = state.meta.settlements || (state.meta.settlements = []);
   list.push({ id: uid(), from: from, to: to, amount: payer, date: ymd(new Date()), note: 'AA 结算' });
@@ -10301,6 +10318,7 @@ function restoreDeletedRecord(id){
     toast('该记录已存在，已从回收站移除');
     return false;
   }
+  if ((state.records || []).length >= 50000) { toast('流水已达 50000 条上限，无法恢复'); return false; }
   state.records.push(deepClone(item.record));
   state.meta.deletedRecords = bin.filter(function(x){ return x.id !== id; });
   if (!save()) { restoreStateSnapshot(snap); renderToolPage(); render(); return false; }
@@ -10337,6 +10355,7 @@ function ledgerRestore(id){
     toast('同名账本已存在');
     return false;
   }
+  if ((state.ledgers || []).length >= 50) { toast('账本最多 50 个'); return false; }
   const l = newLedgerObject(item.ledger.id, item.ledger.name, item.ledger.icon, item.ledger.template, item.ledger.records || [], item.ledger.budget || 0, item.ledger.meta || {});
   state.ledgers.push(l);
   state.meta.deletedLedgers = bin.filter(function(x){ return x.id !== id; });

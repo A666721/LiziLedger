@@ -403,6 +403,28 @@ class RepositoryIntegrityTests(unittest.TestCase):
             self.assertIn(item, main_java, f"Missing pass3 Java guardrail: {item}")
 
 
+    def test_local_audit_pass4_guardrails(self):
+        html = CANONICAL_HTML.read_text(encoding="utf-8")
+        for item in [
+            "if (out.length > 100) out.length = 100;",
+            "已删除分类数量已达上限（200 个）",
+            "if (!addState.id && (state.records || []).length >= 50000)",
+            "delete r.extId2; delete r.split;",
+            "流水已达 50000 条上限，无法恢复",
+            "流水已达 50000 条上限，无法继续入账",
+            "流水已达 50000 条上限，请减少导入行数",
+            "单条借贷最多 500 笔还款记录",
+            "成员最多 100 人",
+            "结算记录最多 2000 条",
+            "AA 参与人最多 50 人",
+            "银行卡最多 100 张",
+            "if (cards.indexOf(a) === -1 && cards.length < 100) cards.push(a);",
+        ]:
+            self.assertIn(item, html, f"Missing pass4 HTML guardrail: {item}")
+        self.assertEqual(html.count("账本最多 50 个"), 2)
+        self.assertGreaterEqual(html.count("(state.records || []).length >= 50000"), 2)
+
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(RepositoryIntegrityTests)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
