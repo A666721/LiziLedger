@@ -98,6 +98,7 @@ public class MainActivity extends Activity {
             new HashSet<>(Arrays.asList("aip.baidubce.com", "ocr.tencentcloudapi.com")));
 
     private WebView webView;
+    private volatile boolean systemDarkMode = false;
     private ValueCallback<Uri[]> fileCallback;
     private Uri cameraUri;
     private String pendingExportText;
@@ -117,8 +118,9 @@ public class MainActivity extends Activity {
         handleLaunchIntent(getIntent());
         Window win = getWindow();
         int initialUiMode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        systemDarkMode = initialUiMode == Configuration.UI_MODE_NIGHT_YES;
         boolean initialDark = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(
-                KEY_UI_THEME_DARK, initialUiMode == Configuration.UI_MODE_NIGHT_YES);
+                KEY_UI_THEME_DARK, systemDarkMode);
         int initialBg = initialDark ? 0xFF000000 : 0xFFFFFFFF;
         win.setStatusBarColor(initialBg);
         win.setNavigationBarColor(initialBg);
@@ -794,6 +796,7 @@ public class MainActivity extends Activity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        systemDarkMode = (newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         if (webView != null) {
             webView.post(() -> webView.evaluateJavascript(
                     "window.__liziSystemThemeChanged && window.__liziSystemThemeChanged()", null));
@@ -828,8 +831,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean isSystemDarkMode() {
-            int uiMode = getApplicationContext().getResources().getConfiguration().uiMode;
-            return (uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+            return systemDarkMode;
         }
 
         @JavascriptInterface

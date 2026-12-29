@@ -1440,4 +1440,47 @@ assert.strictEqual((html.match(/data-action="set-bg-mode"/g) || []).length, 1, '
 });
 assert(html.includes('data-mode="\' + mode + \'"'), '背景按钮缺少 data-mode');
 
+
+// 跟随系统实时切换：matchMedia 监听与 Android 配置变化回调
+let systemMatches = false;
+let systemListener = null;
+themeStore.lizi_ui_bg_mode_v1 = 'follow';
+themeSandbox.window.LizhiNative = null;
+themeSandbox.window.matchMedia = () => ({
+  matches: systemMatches,
+  addEventListener(type, fn) { if (type === 'change') systemListener = fn; },
+  addListener(fn) { if (!systemListener) systemListener = fn; }
+});
+vm.runInContext(extractFunction(appScript, 'uiBindSystemTheme') + '\nuiBindSystemTheme();', themeSandbox);
+assert.strictEqual(typeof systemListener, 'function', '应监听系统深浅色变化');
+systemMatches = true;
+systemListener();
+assert.strictEqual(themeRoot.attrs['data-theme'], 'dark', '跟随系统应实时切到深色');
+systemMatches = false;
+systemListener();
+assert.strictEqual(themeRoot.attrs['data-theme'], 'light', '跟随系统应实时切回浅色');
+const nativeThemeCallbackLine = appScript.split('\n').find(l => l.includes('window.__liziSystemThemeChanged = function'));
+assert(nativeThemeCallbackLine, '缺少 Android 系统主题变化回调');
+vm.runInContext(nativeThemeCallbackLine, themeSandbox);
+systemMatches = true;
+themeSandbox.window.__liziSystemThemeChanged();
+assert.strictEqual(themeRoot.attrs['data-theme'], 'dark', 'Android onConfigurationChanged 回调应刷新主题');
+themeStore.lizi_ui_bg_mode_v1 = 'white';
+systemMatches = false;
+themeSandbox.applyUiTheme();
+systemMatches = true;
+themeSandbox.window.__liziSystemThemeChanged();
+assert.strictEqual(themeRoot.attrs['data-theme'], 'light', '纯白模式不应被系统深色切换覆盖');
+themeSandbox.window.LizhiNative = savedNativeBridge;
+themeSandbox.window.matchMedia = () => ({ matches: false, addEventListener() {}, addListener() {} });
+
+// 深色覆盖回归：审核发现的浅色残留关键选择器必须保留深色规则
+const darkThemeCss = html.slice(html.indexOf('html[data-theme="dark"]'));
+['.pop-insight', '.pick-btn.primary', '.ocr-illus', '.ocr-tips', '.donut-bg', '.home-edit-sheet',
+ '.detail-close', '.cat-emoji-btn', '.saved-card button', '.dup-badge', '.xfer-hint', '.hm-head-right button.unrecord',
+ '.pr-ico.today', '.bh-deco', '.ticket-item', '.lc-axis', '.btn.ghost', '.batch-card.saved'
+].forEach(sel => {
+  assert(darkThemeCss.includes(sel), '缺少深色覆盖: ' + sel);
+});
+
 console.log('HTML data-loss regression checks passed');

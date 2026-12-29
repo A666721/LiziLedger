@@ -1372,6 +1372,58 @@ html[data-theme="dark"] .cloud-field label small{color:var(--sub);}
 html[data-theme="dark"] .recent-empty .re-ico{background:radial-gradient(circle at 35% 30%,#24262C,#17191D);box-shadow:none;}
 html[data-theme="dark"] .recent-empty b,
 html[data-theme="dark"] .recent-empty small{color:var(--text-2);}
+/* 审核补充：弹层/图表/状态细节 */
+html[data-theme="dark"] .home-edit-sheet{background:#000000;}
+html[data-theme="dark"] .bill-item:active{background:var(--surface-3);}
+html[data-theme="dark"] .delta.flat{background:var(--surface-3);}
+html[data-theme="dark"] .delta.up{color:var(--red);}
+html[data-theme="dark"] .delta.down{color:var(--green);}
+html[data-theme="dark"] .ocr-illus{background:linear-gradient(135deg,#2D1E13,#201B2E);box-shadow:none;}
+html[data-theme="dark"] .pick-btn.primary{background:linear-gradient(180deg,#1A1C21,#18191D);border-color:#6B4B34;}
+html[data-theme="dark"] .ocr-tag.xls-tag{color:var(--green);}
+html[data-theme="dark"] .ocr-tag.bank-tag{color:#F4C36C;background:#2E2412;}
+html[data-theme="dark"] .ocr-summary .ocr-ok{color:#3BD68F;}
+html[data-theme="dark"] .saved-card button{background:var(--surface-3);color:var(--sub);}
+html[data-theme="dark"] .dup-badge{background:#2E2412;color:#F4C36C;}
+html[data-theme="dark"] .pay-tag.xfer-tag{background:#1B2433;color:#9FB7E8;}
+html[data-theme="dark"] .xfer-hint{color:var(--primary);}
+html[data-theme="dark"] .cat-emoji-btn,
+html[data-theme="dark"] .cat-restore-btn,
+html[data-theme="dark"] .cat-name-preview,
+html[data-theme="dark"] .detail-close,
+html[data-theme="dark"] .budget-cat-row .bc-b{background:var(--surface-2);}
+html[data-theme="dark"] .bc-badge.miss{background:var(--red-soft);color:var(--red);}
+html[data-theme="dark"] .bc-badge.saved{color:var(--green);}
+html[data-theme="dark"] .dup-empty,
+html[data-theme="dark"] .dup-keep-tag{color:var(--green);}
+html[data-theme="dark"] .hm-head-right button.unrecord{background:var(--primary-soft);color:var(--primary);}
+html[data-theme="dark"] .pr-ico.today{background:#12291F;}
+html[data-theme="dark"] .pr-ico.week{background:#152238;}
+html[data-theme="dark"] .pr-ico.month{background:#2B2314;}
+html[data-theme="dark"] .pr-ico.year{background:#2B1C12;}
+html[data-theme="dark"] .q-purple{background:#241F38;}
+html[data-theme="dark"] .q-orange{background:#2D1E13;}
+html[data-theme="dark"] .q-green{background:#12291F;}
+html[data-theme="dark"] .q-lime{background:#222A16;}
+html[data-theme="dark"] .q-blue{background:#152238;}
+html[data-theme="dark"] .budget-hero .bh-deco{background:rgba(255,255,255,.07);}
+html[data-theme="dark"] .budget-hero .bh-deco.b2{background:rgba(255,255,255,.05);}
+html[data-theme="dark"] .ticket-item{border-bottom-color:#3A2B1F;}
+html[data-theme="dark"] .ticket-foot{border-top-color:#3A2B1F;}
+html[data-theme="dark"] .tpl-quick-chip{border-color:var(--line);}
+html[data-theme="dark"] .lc-axis{fill:var(--sub);}
+html[data-theme="dark"] .lc-grid{stroke:#2A2D34;}
+html[data-theme="dark"] .lc-dot{fill:var(--card);}
+html[data-theme="dark"] .lc-dot-hi{stroke:var(--card);}
+html[data-theme="dark"] .lc-hi-label{fill:#F4A970;}
+html[data-theme="dark"] .donut-bg{stroke:#2A2D34;}
+html[data-theme="dark"] .pop-insight{background:var(--surface-2);color:var(--text-2);}
+html[data-theme="dark"] .btn.ghost{box-shadow:none;border:1px solid var(--line);}
+html[data-theme="dark"] .batch-card.saved{border-color:#1E4D36;}
+html[data-theme="dark"] .batch-card.skipped{border-color:var(--line);}
+html[data-theme="dark"] .tool-btn.danger-outline{border-color:#5A2A2D;}
+html[data-theme="dark"] .aa-check{border-color:#342B61;}
+html[data-theme="dark"] .api-dot{background:#3A3D45;}
 </style>
 </head>
 <body>
@@ -3251,7 +3303,7 @@ function donutHTML(donutCats, total){
   const yuan = total / 100;
   const txt = yuan >= 10000 ? (yuan / 10000).toFixed(1) + '万' : Math.round(yuan).toLocaleString('en-US');
   return '<div class="donut-box"><svg viewBox="0 0 140 140" width="142" height="142">' +
-    '<circle cx="70" cy="70" r="' + R + '" fill="none" stroke="#EEF2F9" stroke-width="16"/>' + segs + '</svg>' +
+    '<circle class="donut-bg" cx="70" cy="70" r="' + R + '" fill="none" stroke="#EEF2F9" stroke-width="16"/>' + segs + '</svg>' +
     '<div class="donut-center"><span>总支出</span><b>¥' + txt + '</b></div></div>';
 }
 
