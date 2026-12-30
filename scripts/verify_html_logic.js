@@ -272,6 +272,8 @@ vm.runInContext([
   extractFunction(appScript, 'sanitizeCustomCatEntry'),
   extractFunction(appScript, 'sanitizeCustomCatList'),
   extractFunction(appScript, 'sanitizeCloudOcrConfig'),
+  extractConst(appScript, 'AI_VISION_DEFAULTS'),
+  extractFunction(appScript, 'sanitizeAiVisionConfig'),
   extractFunction(appScript, 'normalizeMetaObject'),
   extractFunction(appScript, 'newLedgerObject'),
   extractFunction(appScript, 'activeLedger'),
@@ -1536,6 +1538,8 @@ vm.runInContext([
   extractFunction(appScript, "sanitizeCustomCatEntry"),
   extractFunction(appScript, "sanitizeCustomCatList"),
   extractFunction(appScript, "sanitizeCloudOcrConfig"),
+  extractConst(appScript, "AI_VISION_DEFAULTS"),
+  extractFunction(appScript, "sanitizeAiVisionConfig"),
   extractFunction(appScript, "parseCSVText"),
   extractFunction(appScript, "utf8ToBase64")
 ].join("\n"), hardenSandbox);

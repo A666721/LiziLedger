@@ -624,6 +624,26 @@ ul{margin:0;padding-left:18px;}
 .cloud-retry-btn:active{background:#EAF1FF;}
 .cloud-warn{margin:2px 0 8px;padding:9px 11px;border-radius:12px;background:#FFF3E8;color:#A15C00;font-size:11.5px;line-height:1.55;border:1px solid #FFE0C2;}
 
+/* AI 视觉识别设置与结果对比 */
+.ai-key-row{display:flex;gap:8px;align-items:stretch;}
+.ai-key-row input{flex:1;min-width:0;}
+.ai-key-btn{flex:0 0 auto;padding:0 14px;border-radius:12px;background:var(--primary);color:#fff;font-size:13px;font-weight:600;border:0;}
+.ai-key-btn:disabled{opacity:.45;}
+.ai-clear-btn{margin:0 0 10px;padding:4px 0;background:none;border:0;color:#C24A3A;font-size:12px;text-align:left;}
+.ai-pill{background:#F3EEFF;color:#5B3FC4;}
+.ai-retry-btn{background:#F3EEFF;border-color:#B7A6F5;color:#5B3FC4;}
+.ai-retry-btn:active{background:#E7DEFF;}
+.ai-cmp-card{margin-top:12px;border:1px solid var(--line);border-radius:16px;overflow:hidden;background:#fff;}
+.ai-cmp-head{display:grid;grid-template-columns:74px 1fr 1fr;gap:8px;padding:9px 12px;background:#F4F6FB;font-size:11.5px;font-weight:700;color:var(--sub);}
+.ai-cmp-row{display:grid;grid-template-columns:74px 1fr 1fr;gap:8px;padding:10px 12px;border-top:1px solid var(--line);align-items:start;font-size:12.5px;line-height:1.45;}
+.ai-cmp-row.diff{background:#FFF9F2;}
+.ai-cmp-label{color:var(--sub);font-weight:600;}
+.ai-cmp-val{min-width:0;word-break:break-word;color:var(--text);}
+.ai-cmp-val.ai-cmp-new{font-weight:700;color:#5B3FC4;}
+.ai-cmp-tag{display:block;font-size:10px;font-weight:600;color:#9AA6BE;margin-bottom:2px;}
+.ai-cmp-new .ai-cmp-tag{color:#8B6DE0;}
+.ai-cmp-note{margin-top:9px;font-size:11.5px;color:var(--sub);line-height:1.55;}
+
 /* ============ 首页（日常账本风格） ============ */
 .home-wrap{padding-bottom:10px;}
 .home-top{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:calc(12px + env(safe-area-inset-top)) 18px 4px;}
@@ -1380,6 +1400,14 @@ html[data-theme="dark"] .delta.flat{background:var(--surface-3);}
 html[data-theme="dark"] .delta.up{color:var(--red);}
 html[data-theme="dark"] .delta.down{color:var(--green);}
 html[data-theme="dark"] .ocr-illus{background:linear-gradient(135deg,#2D1E13,#201B2E);box-shadow:none;}
+html[data-theme="dark"] .ai-pill,
+html[data-theme="dark"] .ai-retry-btn{background:#2A2340;border-color:#4C3D8F;color:#C9B8FF;}
+html[data-theme="dark"] .ai-cmp-card{background:var(--surface);}
+html[data-theme="dark"] .ai-cmp-head{background:var(--surface-3);}
+html[data-theme="dark"] .ai-cmp-row.diff{background:#2B2118;}
+html[data-theme="dark"] .ai-cmp-val.ai-cmp-new{color:#C9B8FF;}
+html[data-theme="dark"] .ai-cmp-tag{color:var(--sub);}
+html[data-theme="dark"] .ai-clear-btn{color:#FF8B7E;}
 html[data-theme="dark"] .pick-btn.primary{background:linear-gradient(180deg,#1A1C21,#18191D);border-color:#6B4B34;}
 html[data-theme="dark"] .ocr-tag.xls-tag{color:var(--green);}
 html[data-theme="dark"] .ocr-tag.bank-tag{color:#F4C36C;background:#2E2412;}
@@ -2511,6 +2539,7 @@ function loadState(){
   const ledger = newLedgerObject('l_daily', '日常账本', '🏠', 'daily', [], 0, meta);
   return { records: ledger.records, budget: ledger.budget, meta: ledger.meta, ledgers: [ledger], activeLedgerId: ledger.id, deletedLedgers: [] };
 }
+const AI_VISION_DEFAULTS = { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' };
 let state = loadState();
 function save(opts){
   if (corruptStateNotice && !corruptStateNotice.quarantined) {
@@ -3724,6 +3753,7 @@ function renderMe(){
     '</section>' +
     '<section class="me-card list-card">' + renderToolboxRows() + '</section>' +
     cloudCardHTML() +
+    aiVisionCardHTML() +
     '<section class="me-card list-card">' +
       dupRow +
       '<button class="list-row" data-action="import-excel"><span class="lr-ico">📊</span><span class="lr-txt">导入账单文件<small>支持微信 / 支付宝账单、.xlsx / .csv 表格，以及银行 PDF 流水；和已有账单疑似重复会先提示</small></span><span class="lr-arrow">›</span></button>' +
@@ -3740,13 +3770,14 @@ function renderMe(){
         '<li><b>🏷️ 自定义分类</b>：分类网格最后的「＋ 添加分类」可以自己加分类（最多 8 个字）；输入名称会自动匹配图标（如“洗浴”→🛁），没有对应图标时自动生成专属彩色头像，也可以手动点选图标；长按任意分类可以删除，点「＋ 添加分类」可恢复已删除的分类。</li>' +
         '<li><b>📷 图片识别记账</b>：支持微信 / 支付宝账单详情截图、银行扣款短信、小票照片，会自动提取<b>金额、日期时间、商户、支付方式和银行卡尾号</b>，核对后一键入账。</li>' +
         '<li><b>☁️ 云端 OCR 兜底（可选）</b>：默认完全离线。可在「设置 → 云端 OCR」选择百度 OCR、腾讯云 OCR 或自定义接口并填凭据；开启后仅当本地没认出金额、置信度偏低或失败时，自动把<b>当前这张截图</b>发给所选服务重试；也可在识别结果页手动点「云端重识别」。密钥只存本机、不会写进备份。</li>' +
+        '<li><b>🤖 AI 视觉识别（可选）</b>：独立于本地 OCR 和云端 OCR。在「设置 → AI 视觉识别」填写 OpenAI 兼容接口的 API Base URL、API Key 和 Model；API Key 使用 Android 原生 Keystore 加密保存，不写入账本与备份。识别不准确时在结果页手动点「<b>AI 重新识别</b>」，AI 结果会先与原结果逐项对比，确认后才替换，不会自动入账。</li>' +
         '<li><b>📊 导入账单文件</b>：支持微信 / 支付宝导出的账单表格、自己整理的 .xlsx / .csv，以及<b>银行导出的 PDF 流水</b>（邮储银行、工商银行等文字版明细；<b>有打开密码的 PDF 可直接输入密码解锁</b>，密码只在本机用于解锁、不会保存）。导入前会先预览，重复记录自动跳过或提示；银行流水会按「银行卡 · 银行名储蓄卡(尾号)」入账；跨卡互转自动合并。</li>' +
         '<li><b>🔍 重复账单识别</b>：同一笔消费既用图片识别过、又在 Excel 里出现，或者手动记过，日期/金额相同且时间、商户、支付方式或银行卡尾号对得上时，会标成<b>疑似重复</b>：Excel 导入默认跳过并可选择仍然导入；识图保存前也会提醒；在「设置 → 检查重复账单」可以一键去重。</li>' +
         '<li><b>🗓️ 自动总结</b>：每月月初第一次打开时弹出<b>上个月总结</b>，每周六、周日打开时弹出<b>本周总结</b>，里面包含支付方式占比；平时也可以在「报表」页随时查看。</li>' +
         '<li><b>💾 数据安全</b>：账本只保存在这台设备上，清除应用数据会一并清空，建议定期导出备份。</li>' +
       '</ul>' +
     '</section>' +
-    '<p class="app-foot">栗子记账 v' + APP_VERSION + ' · 本地离线账本（可选云端 OCR）</p>' +
+    '<p class="app-foot">栗子记账 v' + APP_VERSION + ' · 本地离线账本（可选云端 OCR / AI 视觉识别）</p>' +
   '</div>';
 }
 
@@ -4296,7 +4327,7 @@ function deleteRecord(id){
    图片 OCR 识别
    ================================================================ */
 const TESS_VER = '5.1.1';
-const OCR = { workerPromise: null, stage: 'pick', objectUrl: null, canvas: null, draft: null, status: '', progress: 0, indeterminate: true, error: '', onProgress: null, source: '', cloudNote: '', lastText: '', cloudBusy: false, baiduToken: '', baiduTokenKey: '', baiduTokenExp: 0, batch: null, runId: 0 };
+const OCR = { workerPromise: null, stage: 'pick', objectUrl: null, canvas: null, draft: null, status: '', progress: 0, indeterminate: true, error: '', onProgress: null, source: '', cloudNote: '', lastText: '', cloudBusy: false, aiBusy: false, aiPending: null, baiduToken: '', baiduTokenKey: '', baiduTokenExp: 0, batch: null, runId: 0 };
 
 function loadScript(src){
   return new Promise((resolve, reject) => {
@@ -4868,6 +4899,392 @@ function renderKeepScroll(){
   try { window.scrollTo(0, y); } catch (e) {}
 }
 
+/* ---------- AI 视觉识别（独立可选，手动触发，不改变现有 OCR 流程） ---------- */
+function sanitizeAiVisionConfig(src){
+  const c = (src && typeof src === 'object' && !Array.isArray(src)) ? src : {};
+  return {
+    baseUrl: cleanImportText(c.baseUrl, 2048, true) || AI_VISION_DEFAULTS.baseUrl,
+    model: cleanImportText(c.model, 128, true) || AI_VISION_DEFAULTS.model
+  };
+}
+function getAiVisionCfg(){
+  if (!state.meta || typeof state.meta !== 'object') state.meta = {};
+  if (!state.meta.aiVision || typeof state.meta.aiVision !== 'object' || Array.isArray(state.meta.aiVision)) state.meta.aiVision = {};
+  const c = state.meta.aiVision;
+  if (typeof c.baseUrl !== 'string') c.baseUrl = AI_VISION_DEFAULTS.baseUrl;
+  if (typeof c.model !== 'string') c.model = AI_VISION_DEFAULTS.model;
+  return c;
+}
+function aiVisionBase(c){ return String((c && c.baseUrl) || '').trim() || AI_VISION_DEFAULTS.baseUrl; }
+function aiVisionModel(c){ return String((c && c.model) || '').trim() || AI_VISION_DEFAULTS.model; }
+function aiVisionSecureAvailable(){
+  return !!(typeof window !== 'undefined' && window.LizhiNative &&
+    typeof window.LizhiNative.saveAiApiKey === 'function' &&
+    typeof window.LizhiNative.getAiApiKey === 'function');
+}
+function aiHasSavedApiKey(){
+  try {
+    const n = (typeof window !== 'undefined' && window.LizhiNative) ? window.LizhiNative : null;
+    if (!n) return false;
+    if (typeof n.hasAiApiKey === 'function') return !!n.hasAiApiKey();
+    if (typeof n.getAiApiKey === 'function') return !!String(n.getAiApiKey() || '');
+  } catch (e) {}
+  return false;
+}
+function aiReadSavedApiKey(){
+  try {
+    const n = (typeof window !== 'undefined' && window.LizhiNative) ? window.LizhiNative : null;
+    if (!n || typeof n.getAiApiKey !== 'function') return '';
+    return String(n.getAiApiKey() || '').trim();
+  } catch (e) { return ''; }
+}
+function aiVisionCfgReady(c){
+  c = c || getAiVisionCfg();
+  return aiVisionSecureAvailable() && aiHasSavedApiKey() && /^https:\/\//i.test(aiVisionBase(c)) && !!aiVisionModel(c);
+}
+function aiVisionMissingHint(c){
+  c = c || getAiVisionCfg();
+  if (!aiVisionSecureAvailable()) return '请在 Android App 中配置 AI 视觉识别（API Key 使用系统安全存储）';
+  if (!/^https:\/\//i.test(aiVisionBase(c))) return 'API Base URL 仅支持 https:// 开头';
+  if (!aiHasSavedApiKey()) return '请先在「设置 → AI 视觉识别」保存 API Key';
+  if (!aiVisionModel(c)) return '请填写 Model 名称';
+  return '请先完成 AI 视觉识别配置';
+}
+function aiVisionEndpoint(base){
+  let s = String(base || '').trim();
+  if (!/^https:\/\//i.test(s)) throw new Error('API Base URL 仅支持 https:// 开头');
+  s = s.replace(/\/+$/, '');
+  if (/\/chat\/completions$/i.test(s)) return s;
+  return s + '/chat/completions';
+}
+function aiBuildVisionPrompt(now){
+  const d = now || new Date();
+  const today = ymd(d);
+  const wd = '日一二三四五六'.charAt(d.getDay());
+  return '你是严谨的手机记账识别助手。请从这张截图里找出最值得入账的一笔交易，只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。\n' +
+    '今天日期是 ' + today + '（星期' + wd + '）。\n' +
+    'JSON 字段：{"is_transaction":true,"type":"expense 或 income","amount":"元金额字符串，如 10.00","date":"YYYY-MM-DD","time":"HH:MM","merchant":"商户名或聊天对象名","note":"简短备注","pay":"wechat/alipay/bankcard/cash/other","payAcct":"支付账户或银行卡尾号，可空","category":"分类中文名","confidence":0到100整数}\n' +
+    '规则：\n' +
+    '1. 微信/支付宝/银行账单详情：支付成功/付款记 expense；收款/退款/到账按实际资金方向记 income。\n' +
+    '2. 聊天截图：右侧自己头像旁的转账卡片（显示“已收款/转账”）是我转出，type=expense；左侧对方发来的转账卡片才是 income。merchant 取顶部聊天对象名；time 取该卡片上方最近的时间戳；日期按今天/昨天/前天推算。\n' +
+    '3. 如果截图里没有可入账交易，只输出 {"is_transaction":false}。\n' +
+    '4. category 优先从 餐饮、交通、购物、日用、娱乐、医疗、学习、住房、通讯、人情、其他、工资、兼职、理财、红包、报销、退款 中选最合适的一项；不确定选 其他。\n' +
+    '5. 金额只填数字，不要带 ¥ 符号；无法确认金额时 is_transaction=false。';
+}
+function aiExtractModelContent(j){
+  if (!j || typeof j !== 'object') return '';
+  const ch = j.choices && j.choices[0];
+  if (ch && ch.message) {
+    const c = ch.message.content;
+    if (typeof c === 'string') return c;
+    if (Array.isArray(c)) return c.map(function(x){ return (typeof x === 'string') ? x : ((x && (x.text || x.content)) || ''); }).join('');
+  }
+  if (ch && typeof ch.text === 'string') return ch.text;
+  if (j.output && typeof j.output.text === 'string') return j.output.text;
+  return '';
+}
+function aiExtractApiError(status, bodyText, parsed){
+  let msg = '';
+  if (parsed && parsed.error) {
+    if (typeof parsed.error === 'string') msg = parsed.error;
+    else msg = parsed.error.message || parsed.error.code || parsed.error.type || '';
+  }
+  if (!msg) msg = String(bodyText || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+  if (!msg) msg = 'HTTP ' + status;
+  if (status === 401 || status === 403) return 'AI 接口鉴权失败（HTTP ' + status + '）：请检查 API Key；' + msg;
+  if (status === 429) return 'AI 接口请求过于频繁或额度不足（HTTP 429）：' + msg;
+  if (status === 404) return 'AI 接口地址或模型不存在（HTTP 404）：请检查 Base URL 和 Model；' + msg;
+  if (status >= 500) return 'AI 服务暂时不可用（HTTP ' + status + '）：' + msg;
+  return 'AI 接口返回错误（HTTP ' + status + '）：' + msg;
+}
+function aiParseJsonContent(content){
+  let str = String(content || '').trim();
+  if (!str) throw new Error('AI 接口返回内容为空');
+  str = str.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
+  let obj = null;
+  try { obj = JSON.parse(str); } catch (e0) {
+    const m = str.match(/\{[\s\S]*\}/);
+    if (m) { try { obj = JSON.parse(m[0]); } catch (e1) { obj = null; } }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw new Error('AI 返回内容不是有效 JSON，请重试或手动记账');
+  return obj;
+}
+function aiParseVisionResult(data, rawText, now){
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('AI 返回格式不正确');
+  if (data.is_transaction === false) throw new Error('AI 判断这张截图里没有可入账的交易');
+  const amtStr = String(data.amount == null ? '' : data.amount).replace(/[¥￥,\s元]/g, '');
+  const val = parseFloat(amtStr);
+  if (!isFinite(val) || val <= 0 || val > 9999999) throw new Error('AI 没有识别到有效金额，请手动记账');
+  const amount = Math.round(val * 100);
+  const ts = String(data.type || '').toLowerCase();
+  const type = /income|收入|收款|退款|到账/.test(ts) ? 'income' : 'expense';
+  const today = ymd(now || new Date());
+  let date = String(data.date || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    const dp = date.split('-').map(Number);
+    const dt = new Date(dp[0], dp[1] - 1, dp[2]);
+    if (dt.getFullYear() !== dp[0] || dt.getMonth() !== dp[1] - 1 || dt.getDate() !== dp[2] || date > today || date < '2015-01-01') date = today;
+  } else date = today;
+  let time = String(data.time || '').trim();
+  const tm = time.match(/(\d{1,2}):(\d{2})/);
+  if (tm && Number(tm[1]) <= 23 && Number(tm[2]) <= 59) time = pad(Number(tm[1])) + ':' + tm[2]; else time = '';
+  const merchant = String(data.merchant || '').replace(/\s+/g, ' ').trim();
+  const noteTxt = String(data.note || '').replace(/\s+/g, ' ').trim();
+  const note = (merchant || noteTxt).slice(0, 40);
+  const pv = String(data.pay || '').toLowerCase();
+  let pay = '';
+  if (/wechat|微信|财付通/.test(pv)) pay = 'wechat';
+  else if (/alipay|支付宝|花呗|余额宝/.test(pv)) pay = 'alipay';
+  else if (/bank|银行|储蓄卡|信用卡|借记卡/.test(pv)) pay = 'bankcard';
+  else if (/cash|现金/.test(pv)) pay = 'cash';
+  else if (pv) pay = 'other';
+  let payAcct = String(data.payAcct || data.pay_acct || data.account || '').trim().slice(0, 24);
+  if (pay === 'cash' || pay === 'other') payAcct = '';
+  const catText = String(data.category || '').trim();
+  let catId = '';
+  let catList = [];
+  try { catList = (typeof catsFor === 'function') ? catsFor(type) : (((typeof CATS !== 'undefined' && CATS[type]) || [])); } catch (e) { catList = []; }
+  if (catText) {
+    for (let i = 0; i < catList.length; i++) {
+      const c = catList[i];
+      if (c && (c.id === catText || c.name === catText || catText.indexOf(c.name) !== -1)) { catId = c.id; break; }
+    }
+  }
+  if (!catId && typeof guessCategory === 'function') catId = guessCategory([merchant, noteTxt, catText].join(' '), type);
+  if (!catId) catId = 'other';
+  let conf = Math.round(Number(data.confidence));
+  if (!isFinite(conf) || conf <= 0 || conf > 100) conf = 90;
+  conf = Math.max(1, Math.min(100, conf));
+  return { type: type, amount: amount, date: date, time: time, note: note, cat: catId, pay: pay, payAcct: payAcct, rawText: String(rawText || ''), conf: conf };
+}
+function aiBuildDraft(parsed, rawText){
+  return {
+    type: parsed.type,
+    amount: parsed.amount != null ? (parsed.amount / 100).toFixed(2) : '',
+    date: parsed.date || ymd(new Date()),
+    time: parsed.time || hm(new Date()),
+    timeAuto: !parsed.time,
+    cat: parsed.cat || null,
+    note: parsed.note || '',
+    pay: parsed.pay || '',
+    payAcct: parsed.payAcct || '',
+    raw: rawText || parsed.rawText || '',
+    conf: parsed.conf || 90,
+    lowAmount: parsed.amount == null
+  };
+}
+function aiCompareDrafts(cur, cand){
+  const a = (cur && typeof cur === 'object') ? cur : {};
+  const b = (cand && typeof cand === 'object') ? cand : {};
+  function payText(d){
+    const id = d.pay || '';
+    if (!id) return '未识别';
+    const base = (typeof PAY_MAP !== 'undefined' && PAY_MAP[id] && PAY_MAP[id].name) ? PAY_MAP[id].name : id;
+    return base + (d.payAcct ? ' · ' + d.payAcct : '');
+  }
+  function catText(d){
+    const id = d.cat || '';
+    if (!id) return '未选择';
+    try { if (typeof catById === 'function') { const c = catById(d.type, id); if (c && c.name) return c.name; } } catch (e) {}
+    return id;
+  }
+  const fields = [
+    { key: 'type', label: '收支类型', get: function(d){ return !d.type ? '—' : (d.type === 'income' ? '收入' : '支出'); } },
+    { key: 'amount', label: '金额', get: function(d){ return d.amount ? '¥' + d.amount : '未识别'; } },
+    { key: 'datetime', label: '日期时间', get: function(d){ return (d.date || '—') + ' ' + (d.time || ''); } },
+    { key: 'pay', label: '支付方式', get: payText },
+    { key: 'cat', label: '分类', get: catText },
+    { key: 'note', label: '商户 / 备注', get: function(d){ return d.note || '（空）'; } }
+  ];
+  return fields.map(function(f){
+    const curVal = f.get(a), newVal = f.get(b);
+    return { key: f.key, label: f.label, current: curVal, candidate: newVal, same: curVal === newVal };
+  });
+}
+function aiBuildChatPayload(model, b64, now){
+  return {
+    model: model,
+    messages: [{ role: 'user', content: [
+      { type: 'text', text: aiBuildVisionPrompt(now) },
+      { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + b64 } }
+    ] }],
+    temperature: 0,
+    max_tokens: 700,
+    stream: false
+  };
+}
+async function aiFetchWithTimeout(url, opts, ms){
+  try {
+    return await fetchCloudWithTimeout(url, opts, ms);
+  } catch (e) {
+    const m = String((e && e.message) || '');
+    if (/超时/.test(m)) throw new Error('AI 识别超时，请稍后重试');
+    if (/无法连接|网络请求失败/.test(m)) throw new Error('AI 接口网络请求失败，请检查网络连接');
+    throw e;
+  }
+}
+async function aiCallVisionModel(b64, opts){
+  opts = opts || {};
+  const cfg = opts.cfg || getAiVisionCfg();
+  const endpoint = aiVisionEndpoint(aiVisionBase(cfg));
+  const model = aiVisionModel(cfg);
+  const apiKey = (opts.apiKey != null ? String(opts.apiKey) : aiReadSavedApiKey()).trim();
+  if (!apiKey) throw new Error('还没有保存 AI API Key，请先在「设置 → AI 视觉识别」保存');
+  if (typeof window !== 'undefined' && window.LizhiNative && typeof window.LizhiNative.approveCloudHost === 'function') {
+    let host = '';
+    try { host = new URL(endpoint).hostname.toLowerCase(); } catch (e) { host = ''; }
+    if (!host) throw new Error('API Base URL 格式不正确');
+    let allowed = false;
+    try { allowed = !!window.LizhiNative.approveCloudHost(host); } catch (e) { allowed = false; }
+    if (!allowed) throw new Error('未允许访问 AI 接口地址 ' + host);
+  }
+  const now = opts.now || new Date();
+  const payload = aiBuildChatPayload(model, b64, now);
+  const r = await aiFetchWithTimeout(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
+    body: JSON.stringify(payload)
+  }, opts.timeoutMs || 55000);
+  const raw = await r.text();
+  let j = null;
+  try { j = JSON.parse(raw); } catch (e) { j = null; }
+  if (!r.ok) throw new Error(aiExtractApiError(r.status, raw, j));
+  if (!j || typeof j !== 'object') throw new Error('AI 接口返回内容不是有效 JSON，请重试或手动记账');
+  if (j.error) {
+    const em = (typeof j.error === 'string') ? j.error : (j.error.message || j.error.code || j.error.type || '未知错误');
+    throw new Error('AI 接口返回错误：' + em);
+  }
+  const content = aiExtractModelContent(j);
+  if (!String(content || '').trim()) throw new Error('AI 接口没有返回识别内容');
+  const data = aiParseJsonContent(content);
+  const parsed = aiParseVisionResult(data, content, now);
+  return { text: content, parsed: parsed };
+}
+function syncAiVisionStatusUI(){
+  const c = getAiVisionCfg();
+  const ready = aiVisionCfgReady(c);
+  const saved = aiHasSavedApiKey();
+  const secure = aiVisionSecureAvailable();
+  const st = $('#aiVisionStatus');
+  if (st) st.textContent = ready ? '已配置' : (saved ? '密钥已保存 · 请检查地址/模型' : (secure ? '未配置' : '仅 Android App 可用'));
+  const ks = $('#aiKeyState');
+  if (ks) ks.textContent = secure ? (saved ? '已安全保存' : '未保存') : '仅 Android App 可用';
+  const warn = $('#aiVisionWarn');
+  if (warn) warn.style.display = (c.baseUrl && !/^https:\/\//i.test(String(c.baseUrl).trim())) ? '' : 'none';
+}
+function aiVisionCardHTML(){
+  const c = getAiVisionCfg();
+  const secure = aiVisionSecureAvailable();
+  const saved = aiHasSavedApiKey();
+  const ready = aiVisionCfgReady(c);
+  const insecure = !!String(c.baseUrl || '').trim() && !/^https:\/\//i.test(String(c.baseUrl || '').trim());
+  return '<section class="me-card" id="aiVisionCard">' +
+    '<div class="card-title"><span>AI 视觉识别（可选）</span><small id="aiVisionStatus" style="font-weight:400;color:var(--sub);font-size:11.5px">' + (ready ? '已配置' : (saved ? '密钥已保存 · 请检查地址/模型' : (secure ? '未配置' : '仅 Android App 可用'))) + '</small></div>' +
+    '<div class="cloud-hint-line" style="margin-bottom:10px">独立于现有本地 OCR 和云端 OCR；仅在识别结果页手动点击「<b>AI 重新识别</b>」时调用。AI 结果会先与原结果对比，确认后才会替换，不会自动入账或自动上传。</div>' +
+    '<div class="cloud-field"><label>API Base URL</label><input type="url" data-ai="baseUrl" value="' + esc(c.baseUrl || '') + '" placeholder="https://api.deepseek.com" autocomplete="off" autocapitalize="off" spellcheck="false"></div>' +
+    '<div class="cloud-field"><label>Model</label><input type="text" data-ai="model" value="' + esc(c.model || '') + '" placeholder="deepseek-flash" autocomplete="off" autocapitalize="off" spellcheck="false"></div>' +
+    '<div class="cloud-field"><label>API Key <small id="aiKeyState">' + (secure ? (saved ? '已安全保存' : '未保存') : '仅 Android App 可用') + '</small></label>' +
+      '<div class="ai-key-row"><input id="aiKeyInput" type="password" value="" placeholder="' + (saved ? '已保存，输入新 Key 可替换' : 'sk-...') + '" autocomplete="new-password" spellcheck="false"' + (secure ? '' : ' disabled') + '>' +
+      '<button type="button" class="ai-key-btn" data-action="ai-save-key"' + (secure ? '' : ' disabled') + '>保存</button></div>' +
+    '</div>' +
+    (secure && saved ? '<button type="button" class="ai-clear-btn" data-action="ai-clear-key">清除已保存的 API Key</button>' : '') +
+    '<div class="cloud-warn" id="aiVisionWarn" style="' + (insecure ? '' : 'display:none;') + '">⚠️ API Base URL 仅支持 https:// 地址。</div>' +
+    '<div class="cloud-hint-line">兼容 OpenAI /chat/completions 的视觉模型接口，例如 DeepSeek：https://api.deepseek.com + deepseek-flash。每次识别会把当前截图发送到该地址并消耗接口额度。</div>' +
+    '<div class="cloud-foot">🔐 API Key 只存入 Android 原生 Keystore 加密存储；账本状态、导出备份不包含 API Key。</div>' +
+  '</section>';
+}
+function aiCompareHTML(){
+  const p = OCR.aiPending;
+  if (!p) return '';
+  const rows = aiCompareDrafts(p.prevDraft, p.draft);
+  const rowHtml = rows.map(function(r){
+    return '<div class="ai-cmp-row' + (r.same ? '' : ' diff') + '">' +
+      '<div class="ai-cmp-label">' + esc(r.label) + '</div>' +
+      '<div class="ai-cmp-val"><span class="ai-cmp-tag">原结果</span><span>' + esc(r.current) + '</span></div>' +
+      '<div class="ai-cmp-val ai-cmp-new"><span class="ai-cmp-tag">AI 建议</span><span>' + esc(r.candidate) + '</span></div>' +
+    '</div>';
+  }).join('');
+  const inBatch = !!(OCR.batch && OCR.batch.editIndex != null);
+  const batchEditBar = inBatch ? '<div class="batch-edit-bar"><span>第 ' + (OCR.batch.editIndex + 1) + ' / ' + OCR.batch.items.length + ' 张 · AI 结果确认后才会替换当前结果</span></div>' : '';
+  return batchEditBar +
+    '<div class="ocr-hero"><div class="ocr-illus">🤖</div><h3>AI 重新识别完成</h3><p>请对比原结果与 AI 建议；点击「使用 AI 结果替换」后才会更新当前结果，仍需再点保存才会入账。</p></div>' +
+    '<div class="ai-cmp-card"><div class="ai-cmp-head"><span>原识别结果</span><span>AI 建议（' + esc(aiVisionModel(getAiVisionCfg())) + '）</span></div>' + rowHtml + '</div>' +
+    '<div class="ai-cmp-note">高亮行表示 AI 建议与原结果不同；原结果目前保持不变。</div>' +
+    '<div class="ocr-actions"><button class="btn ghost" data-action="ocr-ai-cancel">保留原结果</button><button class="btn primary" data-action="ocr-ai-apply">使用 AI 结果替换</button></div>';
+}
+async function aiRetryOcr(){
+  if (OCR.aiBusy || OCR.cloudBusy) return;
+  const editItem = (OCR.batch && OCR.batch.editIndex != null) ? OCR.batch.items[OCR.batch.editIndex] : null;
+  if (!OCR.canvas && !(editItem && editItem.file)) { toast('请先选择一张图片'); return; }
+  const cfg = getAiVisionCfg();
+  if (!aiVisionCfgReady(cfg)) { toast('还没配置 AI 视觉识别：' + aiVisionMissingHint(cfg)); return; }
+  OCR.aiBusy = true;
+  const runId = ++OCR.runId;
+  const prevDraft = OCR.draft, prevSource = OCR.source, prevNote = OCR.cloudNote, prevLastText = OCR.lastText, prevError = OCR.error, prevStage = OCR.stage;
+  OCR.aiPending = null;
+  OCR.stage = 'working'; OCR.status = '正在用 AI 重新识别…'; OCR.indeterminate = true; OCR.progress = 0; OCR.error = '';
+  renderOcr();
+  try {
+    const resCanvas = await ensureOcrCanvas();
+    if (OCR.runId !== runId) return;
+    if (!resCanvas) throw new Error('没有可用的账单图片，请重新选择');
+    const b64 = canvasToJpegBase64(resCanvas);
+    const r = await aiCallVisionModel(b64);
+    if (OCR.runId !== runId) return;
+    const cand = aiBuildDraft(r.parsed, r.text);
+    OCR.aiPending = {
+      draft: cand,
+      prevDraft: prevDraft,
+      prevSource: prevSource,
+      prevNote: prevNote,
+      prevLastText: prevLastText,
+      prevError: prevError,
+      prevStage: prevStage
+    };
+    OCR.stage = 'ai-compare';
+    renderOcr();
+  } catch (e) {
+    if (OCR.runId !== runId) return;
+    console.warn('AI OCR failed', e);
+    const emsg = (e && e.message) || '请检查 AI 配置和网络';
+    OCR.draft = prevDraft; OCR.source = prevSource; OCR.lastText = prevLastText; OCR.error = prevError;
+    OCR.cloudNote = prevDraft ? ('AI 重新识别失败：' + emsg) : prevNote;
+    OCR.stage = prevDraft ? 'result' : (prevStage === 'error' ? 'error' : 'error');
+    if (!prevDraft) OCR.error = emsg;
+    OCR.aiPending = null;
+    renderOcr();
+    alert('AI 重新识别失败：' + emsg);
+  } finally {
+    OCR.aiBusy = false;
+  }
+}
+function aiApplyOcrResult(){
+  const p = OCR.aiPending;
+  if (!p || !p.draft) return;
+  OCR.draft = p.draft;
+  OCR.source = 'ai';
+  OCR.cloudNote = '';
+  OCR.lastText = p.draft.raw || '';
+  OCR.aiPending = null;
+  OCR.stage = 'result';
+  if (OCR.batch && OCR.batch.editIndex != null) syncOcrDraftToBatchItem();
+  renderOcr();
+  toast('已用 AI 结果替换，请核对后保存');
+}
+function aiCancelOcrResult(){
+  const p = OCR.aiPending;
+  if (!p) return;
+  OCR.draft = p.prevDraft;
+  OCR.source = p.prevSource || '';
+  OCR.cloudNote = p.prevNote || '';
+  OCR.lastText = p.prevLastText || '';
+  OCR.error = p.prevError || '';
+  OCR.aiPending = null;
+  OCR.stage = (p.prevDraft && p.prevStage) ? p.prevStage : (p.prevDraft ? 'result' : 'error');
+  renderOcr();
+  toast('已保留原识别结果');
+}
+
 /* 图片预处理：缩放、灰度、自动反色（深色截图）、对比度拉伸 */
 async function preprocessImage(file){
   const url = URL.createObjectURL(file);
@@ -5255,7 +5672,7 @@ function openOcr(){
   OCR.runId++;
   cleanupOcrBatch();
   if (OCR.objectUrl) { try { URL.revokeObjectURL(OCR.objectUrl); } catch (e) {} OCR.objectUrl = null; }
-  OCR.stage = 'pick'; OCR.draft = null; OCR.error = ''; OCR.canvas = null; OCR.source = ''; OCR.cloudNote = ''; OCR.lastText = '';
+  OCR.stage = 'pick'; OCR.draft = null; OCR.error = ''; OCR.canvas = null; OCR.source = ''; OCR.cloudNote = ''; OCR.lastText = ''; OCR.aiPending = null; OCR.aiBusy = false;
   renderOcr();
   $('#ocrLayer').classList.add('show');
 }
@@ -5265,7 +5682,7 @@ function closeOcr(){
   OCR.onProgress = null;
   if (OCR.objectUrl) { try { URL.revokeObjectURL(OCR.objectUrl); } catch (e) {} OCR.objectUrl = null; }
   cleanupOcrBatch();
-  OCR.canvas = null; OCR.draft = null; OCR.error = ''; OCR.source = ''; OCR.cloudNote = ''; OCR.lastText = '';
+  OCR.canvas = null; OCR.draft = null; OCR.error = ''; OCR.source = ''; OCR.cloudNote = ''; OCR.lastText = ''; OCR.aiPending = null; OCR.aiBusy = false;
   OCR.stage = 'pick'; OCR.batch = null;
   $('#ocrPick').value = ''; $('#ocrCam').value = ''; $('#ocrBatchPick').value = '';
 }
@@ -5274,7 +5691,7 @@ function resetOcrToPick(){
   OCR.onProgress = null;
   if (OCR.objectUrl) { try { URL.revokeObjectURL(OCR.objectUrl); } catch (e) {} OCR.objectUrl = null; }
   cleanupOcrBatch();
-  OCR.canvas = null; OCR.draft = null; OCR.error = ''; OCR.source = ''; OCR.cloudNote = ''; OCR.lastText = ''; OCR.stage = 'pick';
+  OCR.canvas = null; OCR.draft = null; OCR.error = ''; OCR.source = ''; OCR.cloudNote = ''; OCR.lastText = ''; OCR.aiPending = null; OCR.aiBusy = false; OCR.stage = 'pick';
   $('#ocrBatchPick').value = '';
   renderOcr();
 }
@@ -5283,6 +5700,7 @@ function ocrBodyHTML(){
   const st = OCR.stage;
   if (st === 'pick') {
     const ccfg = getCloudCfg(); const cready = cloudCfgReady(ccfg);
+    const aiReady = aiVisionCfgReady(getAiVisionCfg());
     const cloudPill = (ccfg.enabled && cready)
       ? '<div class="cloud-pill on">☁️ 本地优先 · 本地没认准时自动用' + esc(cloudProviderName(ccfg.provider)) + '重试</div>'
       : (cready ? '<div class="cloud-pill">☁️ 云端 OCR 已配置（自动兜底未开启），结果页可手动「云端重识别」</div>'
@@ -5293,19 +5711,22 @@ function ocrBodyHTML(){
         '<button class="pick-btn" data-action="ocr-batch"><span class="pick-ico">🗂️</span><span><b>批量选图识别</b><small>一次选择多张账单截图，逐张识别后核对入账</small></span></button>' +
         '<button class="pick-btn" data-action="ocr-camera"><span class="pick-ico">📸</span><span><b>拍照批量识别</b><small>连续拍多张账单，逐张识别后统一核对入账</small></span></button>' +
       '</div>' + cloudPill +
+      (aiReady ? '<div class="cloud-pill ai-pill">🤖 AI 视觉识别已配置 · 识别不准时可在结果页手动点「AI 重新识别」</div>' : '') +
       '<div class="ocr-tips"><div class="card-title"><span>识别小技巧</span></div><ul>' +
         '<li>截图里最好同时包含<b>金额</b>和<b>支付时间</b>，识别会更准</li>' +
-        '<li>优先用「账单详情」页，而不是聊天或账单列表页</li>' +
+        '<li>优先用「账单详情」页；微信聊天转账截图也可用，识别不准时手动点「AI 重新识别」</li>' +
         '<li>识别引擎和中文语言包已经内置在 App 里，不用下载、离线也能识别；首次打开需要几秒初始化</li>' +
         '<li>如果本地没认出金额或结果把握不大，可在「我的 → 云端 OCR」配置百度 / 腾讯 / 自定义接口作为可选兜底（默认关闭）</li>' +
+        '<li>也可在「我的 → AI 视觉识别」配置 OpenAI 兼容视觉模型；该功能只在结果页手动点「AI 重新识别」时调用，并先对比确认后替换</li>' +
         '<li>识别结果会先展示给你核对，确认无误再入账，不会认错就直接记</li>' +
         '<li>支持<b>批量导入</b>：相册可一次选多张，拍照入口可连续拍多张，逐张识别后统一核对、一键全部入账</li>' +
         '<li>批量识别会按手机性能自动启用<b>多线程并行</b>（默认双线程），比逐张识别更快；低配设备自动单线程</li>' +
       '</ul></div>';
   }
   if (st === 'working') {
-    const busyCloud = !!(OCR.status && OCR.status.indexOf('云端') !== -1);
-    const workSmall = busyCloud ? '正在上传当前截图给云端 OCR 识别，请稍候' : (OCR.indeterminate ? '正在使用内置识别引擎离线处理，不用下载' : '正在逐行识别图片中的文字与数字');
+    const busyAi = !!(OCR.status && OCR.status.indexOf('AI') !== -1);
+    const busyCloud = !!(!busyAi && OCR.status && OCR.status.indexOf('云端') !== -1);
+    const workSmall = busyAi ? '正在把当前截图发给 AI 视觉模型重新识别，请稍候' : (busyCloud ? '正在上传当前截图给云端 OCR 识别，请稍候' : (OCR.indeterminate ? '正在使用内置识别引擎离线处理，不用下载' : '正在逐行识别图片中的文字与数字'));
     return '<div class="ocr-working">' +
       '<div class="ocr-shot"><img src="' + OCR.objectUrl + '" alt="待识别图片"></div>' +
       '<div class="ocr-prog-card"><div class="ocr-spin"></div>' +
@@ -5318,13 +5739,16 @@ function ocrBodyHTML(){
   }
   if (st === 'batch-working') return ocrBatchWorkingHTML();
   if (st === 'batch-review') return ocrBatchReviewHTML();
+  if (st === 'ai-compare') return aiCompareHTML();
   if (st === 'error') {
     const cerrCfg = getCloudCfg(); const cerrReady = OCR.canvas && cloudCfgReady(cerrCfg);
+    const cerrAiReady = OCR.canvas && aiVisionCfgReady(getAiVisionCfg());
     return '<div class="ocr-hero"><div class="ocr-illus">😵</div><h3>识别没有成功</h3><p>' + esc(OCR.error || '请重试或手动记账') + '</p></div>' +
       (OCR.objectUrl ? '<div class="ocr-preview-single"><img src="' + OCR.objectUrl + '" alt=""></div>' : '') +
       '<div class="ocr-actions"><button class="btn ghost" data-action="ocr-reset">换一张图片</button><button class="btn primary" data-action="ocr-manual">手动记这笔</button></div>' +
       (cerrReady ? '<div class="cloud-retry-row"><button class="cloud-retry-btn" data-action="ocr-cloud-retry">☁️ 用' + esc(cloudProviderName(cerrCfg.provider)) + '云端重试</button></div>' : '') +
-      '<p class="ocr-err-hint">' + (cerrReady ? '也可以换个引擎再试一次，或者直接手动记账。' : '可以再试一次，或者直接手动记账；本地识别不理想时可在「我的 → 云端 OCR」配置云端兜底。') + '</p>';
+      (cerrAiReady ? '<div class="cloud-retry-row"><button class="cloud-retry-btn ai-retry-btn" data-action="ocr-ai-retry">🤖 AI 重新识别</button></div>' : '') +
+      '<p class="ocr-err-hint">' + ((cerrReady || cerrAiReady) ? '也可以换个引擎再试一次，或者直接手动记账。' : '可以再试一次，或者直接手动记账；本地识别不理想时可在「我的 → 云端 OCR / AI 视觉识别」配置兜底。') + '</p>';
   }
   // result
   const d = OCR.draft;
@@ -5332,14 +5756,16 @@ function ocrBodyHTML(){
   const lowConf = d.conf < 60;
   const rcfg = getCloudCfg();
   const resCloudReady = cloudCfgReady(rcfg);
+  const resAiReady = aiVisionCfgReady(getAiVisionCfg());
   const cloudSrc = OCR.source === 'cloud';
-  const confLine = cloudSrc ? ('由 ' + esc(cloudProviderName(rcfg.provider)) + ' 识别 · 本次仅上传了当前截图') : ('识别置信度 ' + d.conf + '%');
+  const aiSrc = OCR.source === 'ai';
+  const confLine = aiSrc ? ('由 AI 模型 ' + esc(aiVisionModel(getAiVisionCfg())) + ' 识别 · 本次仅上传了当前截图') : (cloudSrc ? ('由 ' + esc(cloudProviderName(rcfg.provider)) + ' 识别 · 本次仅上传了当前截图') : ('识别置信度 ' + d.conf + '%'));
   const noteHtml = OCR.cloudNote ? '<div class="cloud-note">⚠️ ' + esc(OCR.cloudNote) + '</div>' : '';
   const inBatch = !!(OCR.batch && OCR.batch.editIndex != null);
   const batchEditBar = inBatch ? '<div class="batch-edit-bar"><button type="button" data-action="ocr-batch-back">← 返回批量列表</button><span>第 ' + (OCR.batch.editIndex + 1) + ' / ' + OCR.batch.items.length + ' 张 · 核对后点「确认这笔」</span></div>' : '';
   return batchEditBar + '<div class="ocr-summary"><img src="' + OCR.objectUrl + '" alt="账单图片">' +
-      '<div><div class="ocr-ok">' + (cloudSrc ? '✅ 云端识别完成' : '✅ 识别完成') + '</div>' +
-      '<p>' + (d.lowAmount ? '<b class="warn">没找到明确的金额，请手动填写</b>' : '金额、日期' + (d.pay ? '、支付方式' : '') + '已自动提取，请核对') + (!cloudSrc && lowConf ? ' · 图片清晰度一般，建议仔细核对' : '') + '</p>' +
+      '<div><div class="ocr-ok">' + (aiSrc ? '✅ AI 重新识别完成' : (cloudSrc ? '✅ 云端识别完成' : '✅ 识别完成')) + '</div>' +
+      '<p>' + (d.lowAmount ? '<b class="warn">没找到明确的金额，请手动填写</b>' : '金额、日期' + (d.pay ? '、支付方式' : '') + '已自动提取，请核对') + (!cloudSrc && !aiSrc && lowConf ? ' · 图片清晰度一般，建议仔细核对' : '') + '</p>' +
       '<small>' + confLine + '</small></div></div>' + noteHtml +
     '<div class="form-card">' +
       '<div class="form-row"><label>收支类型</label><div class="seg small">' +
@@ -5363,6 +5789,7 @@ function ocrBodyHTML(){
     '<div class="dup-hint" id="ocrDupHint"></div>' +
     (resCloudReady && !cloudSrc ? '<div class="cloud-retry-row"><button class="cloud-retry-btn" data-action="ocr-cloud-retry">☁️ 本地没认准？用' + esc(cloudProviderName(rcfg.provider)) + '重新识别</button></div>' : '') +
     (resCloudReady && cloudSrc ? '<div class="cloud-retry-row"><button class="cloud-retry-btn" data-action="ocr-cloud-retry">☁️ 再用' + esc(cloudProviderName(rcfg.provider)) + '重新识别一次</button></div>' : '') +
+    (resAiReady ? '<div class="cloud-retry-row"><button class="cloud-retry-btn ai-retry-btn" data-action="ocr-ai-retry">🤖 ' + (aiSrc ? '再用 AI 重新识别' : 'AI 重新识别') + '</button></div>' : '') +
     '<div class="ocr-actions">' + (inBatch
       ? '<button class="btn ghost" data-action="ocr-batch-back">返回列表</button><button class="btn primary" data-action="ocr-save">确认这笔</button>'
       : '<button class="btn ghost" data-action="ocr-reset">换一张</button><button class="btn primary" data-action="ocr-save">确认记账</button>') + '</div>';
@@ -5695,7 +6122,7 @@ async function retryBatchItem(idx){
 function cancelBatchOcr(){
   OCR.onProgress = null;
   cleanupOcrBatch();
-  OCR.stage = 'pick'; OCR.draft = null; OCR.canvas = null; OCR.objectUrl = null; OCR.error = ''; OCR.source = ''; OCR.cloudNote = ''; OCR.lastText = '';
+  OCR.stage = 'pick'; OCR.draft = null; OCR.canvas = null; OCR.objectUrl = null; OCR.error = ''; OCR.source = ''; OCR.cloudNote = ''; OCR.lastText = ''; OCR.aiPending = null; OCR.aiBusy = false;
   OCR.status = ''; OCR.progress = 0; OCR.indeterminate = true;
   renderOcr();
 }
@@ -5759,14 +6186,14 @@ function openBatchItemEditor(idx){
   B.editIndex = idx;
   if (it.skipped) it.skipped = false;
   OCR.runId++;
-  OCR.draft = it.draft; OCR.objectUrl = it.objectUrl; OCR.canvas = null; OCR.source = it.source || ''; OCR.cloudNote = it.cloudNote || ''; OCR.lastText = it.lastText || ''; OCR.error = ''; OCR.stage = 'result';
+  OCR.draft = it.draft; OCR.objectUrl = it.objectUrl; OCR.canvas = null; OCR.source = it.source || ''; OCR.cloudNote = it.cloudNote || ''; OCR.lastText = it.lastText || ''; OCR.error = ''; OCR.aiPending = null; OCR.aiBusy = false; OCR.stage = 'result';
   renderOcr();
 }
 function batchBackToList(){
   syncOcrDraftToBatchItem();
   OCR.runId++;
   if (OCR.batch) OCR.batch.editIndex = null;
-  OCR.draft = null; OCR.canvas = null; OCR.objectUrl = null; OCR.error = ''; OCR.source = ''; OCR.cloudNote = ''; OCR.lastText = '';
+  OCR.draft = null; OCR.canvas = null; OCR.objectUrl = null; OCR.error = ''; OCR.source = ''; OCR.cloudNote = ''; OCR.lastText = ''; OCR.aiPending = null; OCR.aiBusy = false;
   OCR.stage = 'batch-review';
   renderOcr();
 }
@@ -7543,9 +7970,10 @@ document.addEventListener('click', function(e){
     case 'import-data': { const f = $('#importFile'); f.value = ''; f.click(); break; }
     case 'clear-data':
       if (confirm('确定要清空所有记账数据吗？此操作不可恢复。')) {
-        if (confirm('再次确认：将删除全部账单、预算、银行卡、支付习惯和总结弹窗记录；\n自定义分类和云端 OCR 配置会保留。确定继续吗？')) {
+        if (confirm('再次确认：将删除全部账单、预算、银行卡、支付习惯和总结弹窗记录；\n自定义分类、云端 OCR 与 AI 视觉识别配置会保留。确定继续吗？')) {
           const keepMeta = {};
           if (state.meta && state.meta.cloudOcr) keepMeta.cloudOcr = state.meta.cloudOcr;
+          if (state.meta && state.meta.aiVision) keepMeta.aiVision = deepClone(state.meta.aiVision);
           if (state.meta && state.meta.customCats) keepMeta.customCats = state.meta.customCats;
           if (state.meta && state.meta.hiddenCats) keepMeta.hiddenCats = state.meta.hiddenCats;
           if (state.meta && Array.isArray(state.meta.homeModules)) keepMeta.homeModules = state.meta.homeModules.slice();
@@ -7560,10 +7988,33 @@ document.addEventListener('click', function(e){
           }
           rescheduleLedgerReminders();
           ui.tab = 'bills'; ui.billMonth = monthKeyOf(new Date()); ui.billFilter = 'all';
-          render(); toast('已清空账单数据（分类与云端配置已保留）');
+          render(); toast('已清空账单数据（分类、云端与 AI 配置已保留）');
         }
       }
       break;
+    /* AI 视觉识别设置 */
+    case 'ai-save-key': {
+      if (!aiVisionSecureAvailable()) { toast('请在 Android App 中保存 API Key'); break; }
+      const inp = $('#aiKeyInput');
+      const key = inp ? String(inp.value || '').trim() : '';
+      if (!key) { toast('请先输入 API Key'); break; }
+      let ok = false;
+      try { ok = !!window.LizhiNative.saveAiApiKey(key); } catch (e) { ok = false; }
+      if (!ok) { toast('API Key 保存失败，请检查输入是否合法'); break; }
+      if (inp) inp.value = '';
+      renderKeepScroll();
+      toast('API Key 已用系统安全存储保存');
+      break;
+    }
+    case 'ai-clear-key': {
+      if (!confirm('确定清除已保存的 AI API Key 吗？')) break;
+      let ok = false;
+      try { ok = !!window.LizhiNative.clearAiApiKey(); } catch (e) { ok = false; }
+      if (!ok) { toast('清除 API Key 失败'); break; }
+      renderKeepScroll();
+      toast('已清除 AI API Key');
+      break;
+    }
     /* 云端 OCR 设置 */
     case 'cloud-toggle': {
       const c = getCloudCfg();
@@ -7626,6 +8077,9 @@ document.addEventListener('click', function(e){
     case 'ocr-add-card': openCardModal('ocr'); break;
     case 'ocr-save': saveOcrRecord(); break;
     case 'ocr-cloud-retry': cloudRetryOcr(); break;
+    case 'ocr-ai-retry': aiRetryOcr(); break;
+    case 'ocr-ai-apply': aiApplyOcrResult(); break;
+    case 'ocr-ai-cancel': aiCancelOcrResult(); break;
     case 'ocr-manual': { closeOcr(); openAddSheet(null); break; }
     /* 总结弹窗 */
     case 'popup-close': showNextPopup(); break;
@@ -7719,6 +8173,17 @@ document.addEventListener('input', function(e){
     if (cc.enabled && !cloudCfgReady(cc)) cc.enabled = false;
     if (!save()) { cc[key] = prevVal; cc.enabled = prevEnabled; }
     syncCloudStatusUI();
+    return;
+  }
+  if (t.dataset.ai) {
+    const ac = getAiVisionCfg();
+    const ak = t.dataset.ai;
+    if (ak === 'baseUrl' || ak === 'model') {
+      const prevVal = ac[ak];
+      ac[ak] = t.value;
+      if (!save()) { ac[ak] = prevVal; }
+      syncAiVisionStatusUI();
+    }
     return;
   }
   if (t.dataset.ocr && OCR.draft) {
@@ -8087,6 +8552,7 @@ function sanitizeDeletedLedgerItem(x, depth){
   const meta = normalizeMetaObject(metaIn, (typeof depth === 'number' ? depth + 1 : 1));
   meta.api = { enabled: false, port: 18765, token: '' };
   meta.cloudOcr = sanitizeCloudOcrConfig({});
+  meta.aiVision = sanitizeAiVisionConfig({});
   meta.webdav = { url: '', user: '' };
   const budgetRaw = Number(src.budget);
   const budget = (Number.isFinite(budgetRaw) && budgetRaw >= 0 && budgetRaw <= 9000000000000) ? Math.round(budgetRaw) : 0;
@@ -8221,6 +8687,7 @@ function normalizeMetaObject(meta, _depth){
   meta.savingsGoal = sanitizeSavingsGoal(meta.savingsGoal);
   if (!meta.alertState || typeof meta.alertState !== 'object' || Array.isArray(meta.alertState)) meta.alertState = {};
   meta.cloudOcr = sanitizeCloudOcrConfig(meta.cloudOcr);
+  meta.aiVision = sanitizeAiVisionConfig(meta.aiVision);
   if (!meta.webdav || typeof meta.webdav !== 'object' || Array.isArray(meta.webdav)) meta.webdav = { url: '', user: '' };
   if (typeof meta.webdav.url !== 'string') meta.webdav.url = '';
   else meta.webdav.url = cleanImportText(meta.webdav.url, 2048, true);
@@ -8329,6 +8796,7 @@ function createLedger(name, templateId){
     customCats: custom,
     members: tpl.members ? deepClone(tpl.members) : undefined,
     cloudOcr: state.meta.cloudOcr ? deepClone(state.meta.cloudOcr) : undefined,
+    aiVision: state.meta.aiVision ? deepClone(state.meta.aiVision) : undefined,
     lastPay: state.meta.lastPay,
     lastPayAcct: state.meta.lastPayAcct
   });
@@ -9150,6 +9618,7 @@ function sanitizeLedgerForBackup(l){
   const copy = deepClone(l);
   if (copy && copy.meta && typeof copy.meta === 'object') {
     delete copy.meta.cloudOcr;
+    delete copy.meta.aiVision;
     delete copy.meta.webdav;
     delete copy.meta.api;
     delete copy.meta.deletedLedgers;
@@ -12039,6 +12508,7 @@ window.__lizi = {
   encryptBackupText: encryptBackupText,
   decryptBackupText: decryptBackupText,
   handleOcrFile: handleOcrFile,
+  renderOcr: renderOcr,
   cloudCfg: getCloudCfg,
   save: save,
   cloudCfgReady: cloudCfgReady,
