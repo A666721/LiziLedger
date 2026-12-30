@@ -46,16 +46,20 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.Key;
 import java.security.KeyStore;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -68,6 +72,7 @@ import java.util.concurrent.TimeUnit;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
+import javax.crypto.Mac;
 import javax.crypto.SecretKey;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.GCMParameterSpec;
@@ -85,6 +90,28 @@ public class MainActivity extends Activity {
     private static final String KEY_AI_API_KEY_ENC = "ai_model_api_key_enc";
     private static final String AI_KEYSTORE_ALIAS = "lizi_ai_model_api_key";
     private static final int MAX_AI_API_KEY_CHARS = 4096;
+    // 命名密钥（云 OCR 凭据 / 本地 API Token）：与 AI Key 同为 Keystore
+    // AES-256-GCM 加密后存 SharedPreferences，但使用独立别名，避免清除
+    // AI Key 删除别名时连带使其他密钥不可解密。JS 只见 has/save/clear，
+    // 明文只在原生请求注入时解密，永不回传 JS（本地 API Token 仅在
+    // 重新生成时一次性返回新值，见 regenerateLocalApiToken）。
+    private static final String NAMED_SECRET_KEYSTORE_ALIAS = "lizi_named_secrets";
+    private static final String KEY_NAMED_SECRET_PREFIX = "named_secret_enc_";
+    static final String SECRET_BAIDU_API_KEY = "baidu_api_key";
+    static final String SECRET_BAIDU_SECRET_KEY = "baidu_secret_key";
+    static final String SECRET_TENCENT_SECRET_ID = "tencent_secret_id";
+    static final String SECRET_TENCENT_SECRET_KEY = "tencent_secret_key";
+    static final String SECRET_CUSTOM_OCR_KEY = "custom_ocr_key";
+    static final String SECRET_LOCAL_API_TOKEN = "local_api_token";
+    private static final int MAX_NAMED_SECRET_CHARS = 1024;
+    private static final int MIN_LOCAL_API_TOKEN_CHARS = 32;
+    private static final int MAX_LOCAL_API_TOKEN_CHARS = 256;
+    // 桥防线上限：云/AI 请求体（图片 base64 约数百 KB，8MB 足够宽裕）、
+    // 导出内容（与加密备份 32MB 上限对齐）、请求 id / 文件名 / mime。
+    private static final int MAX_CLOUD_REQUEST_BODY_CHARS = 8 * 1024 * 1024;
+    private static final int MAX_EXPORT_CONTENT_CHARS = 32 * 1024 * 1024;
+    private static final int MAX_BRIDGE_REQ_ID_CHARS = 128;
+    private static final int MAX_EXPORT_FILENAME_CHARS = 200;
     private static final String KEY_UI_THEME_DARK = "ui_theme_dark";
     private static final String KEY_CLOUD_OCR_APPROVED_HOSTS = "cloud_ocr_approved_hosts";
     private static final String KEY_AI_APPROVED_HOSTS = "ai_approved_hosts";
@@ -153,6 +180,26 @@ public class MainActivity extends Activity {
                 new ThreadPoolExecutor.AbortPolicy());
     }
     private LocalApiServer apiServer;
+    // 桥高频方法限流窗口（毫秒时间戳队列，同步访问）。
+    private final ArrayDeque<Long> toastCallTimes = new ArrayDeque<>();
+    private final ArrayDeque<Long> notifyCallTimes = new ArrayDeque<>();
+    private final ArrayDeque<Long> reminderCallTimes = new ArrayDeque<>();
+    // 百度 access_token 仅缓存在原生内存，不落盘、不回传 JS；
+    // keyFingerprint 为 apiKey 的 SHA-256 前缀，换密钥后自动失效。
+    private String baiduAccessToken = "";
+    private String baiduTokenKeyFingerprint = "";
+    private long baiduTokenExpiresAtMs = 0L;
+
+    // 滑动窗口限流：窗口内已达上限返回 false 且不记录本次。
+    private boolean allowBridgeCall(ArrayDeque<Long> times, int maxPerWindow, long windowMs) {
+        long now = System.currentTimeMillis();
+        synchronized (times) {
+            while (!times.isEmpty() && now - times.peekFirst() >= windowMs) times.pollFirst();
+            if (times.size() >= maxPerWindow) return false;
+            times.addLast(now);
+            return true;
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -735,6 +782,153 @@ public class MainActivity extends Activity {
         return ok;
     }
 
+    // ---------- 命名密钥存储（云 OCR / 本地 API Token） ----------
+    static boolean isValidNamedSecretName(String name) {
+        return SECRET_BAIDU_API_KEY.equals(name)
+                || SECRET_BAIDU_SECRET_KEY.equals(name)
+                || SECRET_TENCENT_SECRET_ID.equals(name)
+                || SECRET_TENCENT_SECRET_KEY.equals(name)
+                || SECRET_CUSTOM_OCR_KEY.equals(name)
+                || SECRET_LOCAL_API_TOKEN.equals(name);
+    }
+
+    // 凭据均为可打印 ASCII（百度/腾讯密钥、Bearer 令牌、hex Token）；
+    // 含空格/换行/非 ASCII 的值在请求头或签名中本就不可用，直接拒绝保存，
+    // 避免存入后每次调用才失败。本地 API Token 另有长度下限。
+    static boolean isValidNamedSecretValue(String name, String raw) {
+        if (!isValidNamedSecretName(name) || raw == null) return false;
+        String v = raw.trim();
+        if (v.isEmpty() || v.length() > MAX_NAMED_SECRET_CHARS) return false;
+        if (SECRET_LOCAL_API_TOKEN.equals(name)
+                && (v.length() < MIN_LOCAL_API_TOKEN_CHARS
+                    || v.length() > MAX_LOCAL_API_TOKEN_CHARS)) return false;
+        for (int i = 0; i < v.length(); i++) {
+            char ch = v.charAt(i);
+            if (ch < 0x21 || ch > 0x7e) return false;
+        }
+        return true;
+    }
+
+    private SecretKey getOrCreateNamedSecretKeystoreKeyLocked() throws Exception {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        if (ks.containsAlias(NAMED_SECRET_KEYSTORE_ALIAS)) {
+            Key existing = ks.getKey(NAMED_SECRET_KEYSTORE_ALIAS, null);
+            if (existing instanceof SecretKey) return (SecretKey) existing;
+        }
+        KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        kg.init(new KeyGenParameterSpec.Builder(
+                NAMED_SECRET_KEYSTORE_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .setRandomizedEncryptionRequired(true)
+                .build());
+        return kg.generateKey();
+    }
+
+    private synchronized boolean saveNamedSecretSecure(String name, String rawValue) {
+        String value = rawValue == null ? "" : rawValue.trim();
+        if (!isValidNamedSecretValue(name, value)) return false;
+        try {
+            SecretKey secretKey = getOrCreateNamedSecretKeystoreKeyLocked();
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, secretKey);
+            byte[] iv = cipher.getIV();
+            if (iv == null || iv.length != 12) return false;
+            byte[] ct = cipher.doFinal(value.getBytes(StandardCharsets.UTF_8));
+            byte[] blob = new byte[iv.length + ct.length];
+            System.arraycopy(iv, 0, blob, 0, iv.length);
+            System.arraycopy(ct, 0, blob, iv.length, ct.length);
+            String enc = Base64.encodeToString(blob, Base64.NO_WRAP);
+            return getSharedPreferences(PREFS_SECURE, MODE_PRIVATE).edit()
+                    .putString(KEY_NAMED_SECRET_PREFIX + name, enc).commit();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private enum NamedSecretState { OK, MISSING, DECRYPT_FAILED }
+
+    private static final class NamedSecretResult {
+        final NamedSecretState state;
+        final String value;
+        NamedSecretResult(NamedSecretState state, String value) { this.state = state; this.value = value; }
+    }
+
+    // 与 AI Key 相同：解密失败绝不删除密文，恢复靠用户清除后重存或直接覆盖。
+    private synchronized NamedSecretResult decryptNamedSecretSecure(String name) {
+        if (!isValidNamedSecretName(name)) return new NamedSecretResult(NamedSecretState.MISSING, "");
+        String enc = getSharedPreferences(PREFS_SECURE, MODE_PRIVATE)
+                .getString(KEY_NAMED_SECRET_PREFIX + name, "");
+        if (enc == null || enc.isEmpty()) return new NamedSecretResult(NamedSecretState.MISSING, "");
+        try {
+            byte[] blob = Base64.decode(enc, Base64.NO_WRAP);
+            if (blob.length < 12 + 16 || blob.length > 4096) {
+                return new NamedSecretResult(NamedSecretState.DECRYPT_FAILED, "");
+            }
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            if (!ks.containsAlias(NAMED_SECRET_KEYSTORE_ALIAS)) {
+                return new NamedSecretResult(NamedSecretState.DECRYPT_FAILED, "");
+            }
+            Key existing = ks.getKey(NAMED_SECRET_KEYSTORE_ALIAS, null);
+            if (!(existing instanceof SecretKey)) {
+                return new NamedSecretResult(NamedSecretState.DECRYPT_FAILED, "");
+            }
+            byte[] iv = Arrays.copyOfRange(blob, 0, 12);
+            byte[] ct = Arrays.copyOfRange(blob, 12, blob.length);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, (SecretKey) existing, new GCMParameterSpec(128, iv));
+            String out = new String(cipher.doFinal(ct), StandardCharsets.UTF_8);
+            return isValidNamedSecretValue(name, out)
+                    ? new NamedSecretResult(NamedSecretState.OK, out)
+                    : new NamedSecretResult(NamedSecretState.DECRYPT_FAILED, "");
+        } catch (Exception e) {
+            return new NamedSecretResult(NamedSecretState.DECRYPT_FAILED, "");
+        }
+    }
+
+    private synchronized boolean hasNamedSecretSecure(String name) {
+        if (!isValidNamedSecretName(name)) return false;
+        String enc = getSharedPreferences(PREFS_SECURE, MODE_PRIVATE)
+                .getString(KEY_NAMED_SECRET_PREFIX + name, "");
+        return enc != null && !enc.isEmpty();
+    }
+
+    // 只删该命名密钥的密文，不删 Keystore 别名（其他命名密钥共用同一别名）。
+    private synchronized boolean clearNamedSecretSecure(String name) {
+        if (!isValidNamedSecretName(name)) return false;
+        if (SECRET_BAIDU_API_KEY.equals(name) || SECRET_BAIDU_SECRET_KEY.equals(name)) {
+            baiduAccessToken = "";
+            baiduTokenKeyFingerprint = "";
+            baiduTokenExpiresAtMs = 0L;
+        }
+        try {
+            return getSharedPreferences(PREFS_SECURE, MODE_PRIVATE).edit()
+                    .remove(KEY_NAMED_SECRET_PREFIX + name).commit();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    // 原生生成本地 API Token（32 字节 SecureRandom → 64 位 hex，与旧 JS
+    // 生成格式一致）并加密保存；新值仅由桥方法在生成时一次性返回 JS
+    // 展示，之后只能重新生成查看新值，存储明文永不回读。
+    private synchronized String regenerateLocalApiTokenSecure() {
+        try {
+            byte[] bytes = new byte[32];
+            new SecureRandom().nextBytes(bytes);
+            StringBuilder sb = new StringBuilder(64);
+            for (byte b : bytes) sb.append(String.format(Locale.US, "%02x", b & 0xff));
+            String token = sb.toString();
+            return saveNamedSecretSecure(SECRET_LOCAL_API_TOKEN, token) ? token : "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     private static String cloudError(String msg) {
         try {
             JSONObject o = new JSONObject();
@@ -759,13 +953,23 @@ public class MainActivity extends Activity {
     }
 
     private String cloudHttpRequestSync(String rawUrl, String method, String headersJson, String body, int timeoutMs) {
-        return cloudHttpRequestSync(rawUrl, method, headersJson, body, timeoutMs, false);
+        return cloudHttpRequestSync(rawUrl, method, headersJson, body, timeoutMs, false, null);
+    }
+
+    private String cloudHttpRequestSync(String rawUrl, String method, String headersJson, String body,
+                                        int timeoutMs, boolean aiPurpose) {
+        return cloudHttpRequestSync(rawUrl, method, headersJson, body, timeoutMs, aiPurpose, null);
     }
 
     // aiPurpose=true 时：只认 AI 槽批准（无固定主机豁免），忽略 JS 传入的
     // headers，由原生解密 AI Key 并注入 Authorization，JS 不接触明文 Key。
+    // nativeHeaders 非空时（云 OCR 专用通道）：忽略 JS headers，改用原生
+    // 组装的请求头（含原生注入的凭据/签名），主机仍按云端 OCR 槽校验。
+    // 通用云通道（JS headers）不再接受 Authorization/Cookie 等敏感头：
+    // 凭据只能经专用通道由原生注入，JS 无法借通用通道外带任意令牌。
     private String cloudHttpRequestSync(String rawUrl, String method, String headersJson, String body,
-                                        int timeoutMs, boolean aiPurpose) {
+                                        int timeoutMs, boolean aiPurpose,
+                                        Map<String, String> nativeHeaders) {
         HttpURLConnection conn = null;
         try {
             URL url = new URL(rawUrl == null ? "" : rawUrl);
@@ -794,6 +998,12 @@ public class MainActivity extends Activity {
             }
             String m = (method == null ? "GET" : method.trim().toUpperCase(Locale.US));
             if (!m.equals("GET") && !m.equals("POST")) return cloudError("不支持的请求方式");
+            if (body != null && body.length() > MAX_CLOUD_REQUEST_BODY_CHARS) {
+                return cloudError("请求内容过大");
+            }
+            if (headersJson != null && headersJson.length() > 16384) {
+                return cloudError("请求头过大");
+            }
             int timeout = Math.max(5000, Math.min(timeoutMs <= 0 ? 30000 : timeoutMs, 60000));
             conn = (HttpURLConnection) url.openConnection();
             conn.setConnectTimeout(timeout);
@@ -805,15 +1015,32 @@ public class MainActivity extends Activity {
             if (aiPurpose) {
                 conn.setRequestProperty("Content-Type", "application/json");
                 conn.setRequestProperty("Authorization", "Bearer " + aiApiKey);
+            } else if (nativeHeaders != null) {
+                for (Map.Entry<String, String> e : nativeHeaders.entrySet()) {
+                    String k = e.getKey();
+                    String v = e.getValue();
+                    if (k == null || v == null || v.isEmpty()) continue;
+                    if (k.length() > 128 || v.length() > 8192
+                            || k.indexOf(':') >= 0 || k.indexOf('\r') >= 0 || k.indexOf('\n') >= 0
+                            || v.indexOf('\r') >= 0 || v.indexOf('\n') >= 0) continue;
+                    conn.setRequestProperty(k, v);
+                }
             } else if (headersJson != null && !headersJson.trim().isEmpty()) {
                 try {
                     JSONObject hj = new JSONObject(headersJson);
                     Iterator<String> it = hj.keys();
-                    while (it.hasNext()) {
+                    int headerCount = 0;
+                    while (it.hasNext() && headerCount < 32) {
                         String k = it.next();
+                        headerCount++;
                         if (k == null || k.length() > 128 || k.indexOf(':') >= 0
                                 || k.indexOf('\r') >= 0 || k.indexOf('\n') >= 0) continue;
-                        if (k.equalsIgnoreCase("Host") || k.equalsIgnoreCase("Connection") || k.equalsIgnoreCase("Content-Length")) continue;
+                        if (k.equalsIgnoreCase("Host") || k.equalsIgnoreCase("Connection")
+                                || k.equalsIgnoreCase("Content-Length")
+                                || k.equalsIgnoreCase("Authorization")
+                                || k.equalsIgnoreCase("Cookie")
+                                || k.equalsIgnoreCase("X-Api-Key")
+                                || k.equalsIgnoreCase("Proxy-Authorization")) continue;
                         String v = hj.optString(k, "");
                         if (v.length() > 4096 || v.indexOf('\r') >= 0 || v.indexOf('\n') >= 0) continue;
                         if (!v.isEmpty()) conn.setRequestProperty(k, v);
@@ -854,12 +1081,162 @@ public class MainActivity extends Activity {
             return cloudError("云端识别超时，请稍后再试");
         } catch (Exception e) {
             String msg = e.getMessage();
+            if (msg != null && (msg.contains("client_secret") || msg.contains("access_token"))) {
+                msg = "请检查网络连接";
+            }
             return cloudError("网络请求失败：" + (msg == null || msg.isEmpty() ? "请检查网络连接" : msg));
         } finally {
             if (conn != null) { try { conn.disconnect(); } catch (Exception ignored) {} }
         }
     }
 
+
+    // ---------- 云端 OCR 专用通道（凭据由原生注入，JS 不接触明文） ----------
+    private static String sha256Hex(byte[] data) throws Exception {
+        byte[] digest = MessageDigest.getInstance("SHA-256").digest(data);
+        StringBuilder sb = new StringBuilder(digest.length * 2);
+        for (byte b : digest) sb.append(String.format(Locale.US, "%02x", b & 0xff));
+        return sb.toString();
+    }
+
+    private static byte[] hmacSha256(byte[] key, String msg) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(key, "HmacSHA256"));
+        return mac.doFinal(msg.getBytes(StandardCharsets.UTF_8));
+    }
+
+    // 百度：原生拼装 token 请求（client_id/client_secret 不进 JS），
+    // access_token 仅缓存在原生内存；OCR 响应原文回传 JS 解析。
+    private String baiduOcrRequestSync(String variant, String imageBase64, int timeoutMs) {
+        if (imageBase64 == null || imageBase64.isEmpty()) return cloudError("没有可上传的图片");
+        if (imageBase64.length() > MAX_CLOUD_REQUEST_BODY_CHARS) return cloudError("请求内容过大");
+        NamedSecretResult apiKey = decryptNamedSecretSecure(SECRET_BAIDU_API_KEY);
+        NamedSecretResult secretKey = decryptNamedSecretSecure(SECRET_BAIDU_SECRET_KEY);
+        if (apiKey.state == NamedSecretState.MISSING || secretKey.state == NamedSecretState.MISSING) {
+            return cloudError("请填写百度 OCR 的 API Key 和 Secret Key", "cloud_key_missing");
+        }
+        if (apiKey.state != NamedSecretState.OK || secretKey.state != NamedSecretState.OK) {
+            return cloudError("已保存的百度 OCR 密钥无法解密，请在「设置 → 云端 OCR」清除后重新保存",
+                    "cloud_key_decrypt_failed");
+        }
+        try {
+            String fingerprint = sha256Hex(apiKey.value.getBytes(StandardCharsets.UTF_8)).substring(0, 16);
+            String token;
+            synchronized (this) {
+                token = (fingerprint.equals(baiduTokenKeyFingerprint)
+                        && System.currentTimeMillis() < baiduTokenExpiresAtMs - 60000L)
+                        ? baiduAccessToken : "";
+            }
+            if (token.isEmpty()) {
+                String tokenUrl = "https://aip.baidubce.com/oauth/2.0/token"
+                        + "?grant_type=client_credentials"
+                        + "&client_id=" + URLEncoder.encode(apiKey.value, "UTF-8")
+                        + "&client_secret=" + URLEncoder.encode(secretKey.value, "UTF-8");
+                String raw = cloudHttpRequestSync(tokenUrl, "POST", null, "", 20000, false,
+                        new LinkedHashMap<String, String>());
+                JSONObject envelope = new JSONObject(raw);
+                if (!envelope.optBoolean("ok", false)) {
+                    String err = envelope.optString("error", "");
+                    return cloudError(err.isEmpty() ? "百度 OCR 授权失败，请检查网络连接" : err);
+                }
+                JSONObject j = new JSONObject(envelope.optString("body", "{}"));
+                token = j.optString("access_token", "");
+                if (token.isEmpty()) {
+                    String detail = j.optString("error_description", "");
+                    if (detail.isEmpty()) detail = j.optString("error_msg", "");
+                    if (detail.isEmpty()) {
+                        detail = "HTTP " + envelope.optInt("status", 0)
+                                + "，请检查 API Key / Secret Key 是否正确";
+                    }
+                    return cloudError("百度 OCR 授权失败：" + detail);
+                }
+                long expiresIn = j.optLong("expires_in", 2592000L);
+                if (expiresIn <= 0) expiresIn = 2592000L;
+                synchronized (this) {
+                    baiduAccessToken = token;
+                    baiduTokenKeyFingerprint = fingerprint;
+                    baiduTokenExpiresAtMs = System.currentTimeMillis() + expiresIn * 1000L;
+                }
+            }
+            String v = "accurate_basic".equals(variant) ? "accurate_basic" : "general_basic";
+            String api = "https://aip.baidubce.com/rest/2.0/ocr/v1/" + v
+                    + "?access_token=" + URLEncoder.encode(token, "UTF-8");
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("Content-Type", "application/x-www-form-urlencoded");
+            String body = "image=" + URLEncoder.encode(imageBase64, "UTF-8")
+                    + "&detect_direction=true";
+            return cloudHttpRequestSync(api, "POST", null, body, timeoutMs, false, headers);
+        } catch (Exception e) {
+            return cloudError("百度 OCR 请求失败，请检查网络连接");
+        }
+    }
+
+    // 腾讯云：原生做 TC3-HMAC-SHA256 签名（算法与旧 JS 实现一致），
+    // SecretId/SecretKey 不进 JS；OCR 响应原文回传 JS 解析。
+    private String tencentOcrRequestSync(String region, String imageBase64, int timeoutMs) {
+        if (imageBase64 == null || imageBase64.isEmpty()) return cloudError("没有可上传的图片");
+        if (imageBase64.length() > MAX_CLOUD_REQUEST_BODY_CHARS) return cloudError("请求内容过大");
+        NamedSecretResult secretId = decryptNamedSecretSecure(SECRET_TENCENT_SECRET_ID);
+        NamedSecretResult secretKey = decryptNamedSecretSecure(SECRET_TENCENT_SECRET_KEY);
+        if (secretId.state == NamedSecretState.MISSING || secretKey.state == NamedSecretState.MISSING) {
+            return cloudError("请填写腾讯云 OCR 的 SecretId 和 SecretKey", "cloud_key_missing");
+        }
+        if (secretId.state != NamedSecretState.OK || secretKey.state != NamedSecretState.OK) {
+            return cloudError("已保存的腾讯云 OCR 密钥无法解密，请在「设置 → 云端 OCR」清除后重新保存",
+                    "cloud_key_decrypt_failed");
+        }
+        String reg = region == null ? "" : region.trim();
+        if (!reg.matches("^[a-z0-9-]{1,64}$")) reg = "ap-guangzhou";
+        try {
+            String payload = new JSONObject().put("ImageBase64", imageBase64).toString();
+            String contentType = "application/json; charset=utf-8";
+            long timestamp = System.currentTimeMillis() / 1000L;
+            // TC3 要求 UTC 日期，显式指定时区（不能用本地时区）。
+            java.text.SimpleDateFormat utc = new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US);
+            utc.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            String date = utc.format(new java.util.Date(timestamp * 1000L));
+            String canonicalRequest = "POST\n/\n\ncontent-type:" + contentType
+                    + "\nhost:ocr.tencentcloudapi.com\n\ncontent-type;host\n"
+                    + sha256Hex(payload.getBytes(StandardCharsets.UTF_8));
+            String credentialScope = date + "/ocr/tc3_request";
+            String stringToSign = "TC3-HMAC-SHA256\n" + timestamp + "\n" + credentialScope
+                    + "\n" + sha256Hex(canonicalRequest.getBytes(StandardCharsets.UTF_8));
+            byte[] kDate = hmacSha256(("TC3" + secretKey.value).getBytes(StandardCharsets.UTF_8), date);
+            byte[] kService = hmacSha256(kDate, "ocr");
+            byte[] kSigning = hmacSha256(kService, "tc3_request");
+            byte[] signature = hmacSha256(kSigning, stringToSign);
+            StringBuilder sigHex = new StringBuilder(signature.length * 2);
+            for (byte b : signature) sigHex.append(String.format(Locale.US, "%02x", b & 0xff));
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("Content-Type", contentType);
+            headers.put("Authorization", "TC3-HMAC-SHA256 Credential=" + secretId.value
+                    + "/" + credentialScope + ", SignedHeaders=content-type;host, Signature=" + sigHex);
+            headers.put("X-TC-Action", "GeneralBasicOCR");
+            headers.put("X-TC-Timestamp", String.valueOf(timestamp));
+            headers.put("X-TC-Version", "2018-11-19");
+            headers.put("X-TC-Region", reg);
+            return cloudHttpRequestSync("https://ocr.tencentcloudapi.com", "POST", null,
+                    payload, timeoutMs, false, headers);
+        } catch (Exception e) {
+            return cloudError("腾讯云 OCR 请求失败，请检查网络连接");
+        }
+    }
+
+    // 自定义接口：JS 只传地址与 JSON body；访问令牌（可选）由原生注入
+    // Authorization，主机仍须经云端 OCR 槽批准（JS 侧先走批准弹窗）。
+    private String customOcrRequestSync(String rawUrl, String body, int timeoutMs) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Content-Type", "application/json");
+        NamedSecretResult key = decryptNamedSecretSecure(SECRET_CUSTOM_OCR_KEY);
+        if (key.state == NamedSecretState.DECRYPT_FAILED) {
+            return cloudError("已保存的自定义 OCR 访问令牌无法解密，请在「设置 → 云端 OCR」清除后重新保存",
+                    "cloud_key_decrypt_failed");
+        }
+        if (key.state == NamedSecretState.OK) {
+            headers.put("Authorization", "Bearer " + key.value);
+        }
+        return cloudHttpRequestSync(rawUrl, "POST", null, body, timeoutMs, false, headers);
+    }
 
     private static String webdavError(String msg) {
         try {
@@ -884,6 +1261,10 @@ public class MainActivity extends Activity {
             if (url.getUserInfo() != null) return webdavError("WebDAV 地址格式不正确");
             String approved = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_WEBDAV_HOST, "");
             if (!host.equals(approved)) return webdavError("未允许访问该 WebDAV 地址");
+            if (rawUrl != null && rawUrl.length() > 4096) return webdavError("WebDAV 地址格式不正确");
+            if ((user != null && user.length() > 512) || (pass != null && pass.length() > 512)) {
+                return webdavError("WebDAV 账号或密码过长");
+            }
             String m = (method == null ? "GET" : method.trim().toUpperCase(Locale.US));
             if (!m.equals("GET") && !m.equals("PUT") && !m.equals("HEAD") && !m.equals("DELETE")) {
                 return webdavError("不支持的请求方式");
@@ -907,6 +1288,9 @@ public class MainActivity extends Activity {
                         "Basic " + Base64.encodeToString(creds.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP));
             }
             if (m.equals("PUT")) {
+                if (body != null && body.length() > MAX_ENCRYPTED_BACKUP_CHARS) {
+                    return webdavError("上传内容过大");
+                }
                 byte[] payload = (body == null ? "" : body).getBytes(StandardCharsets.UTF_8);
                 if (payload.length > MAX_ENCRYPTED_BACKUP_CHARS) return webdavError("上传内容过大");
                 conn.setDoOutput(true);
@@ -1166,14 +1550,31 @@ public class MainActivity extends Activity {
             applySystemBarAppearance(dark);
         }
 
+        // token 为空时由原生取用 Keystore 中保存的 Token（没有则原生生成
+        // 并保存，不回传 JS）；JS 正常路径只传空字符串。非空 token 为
+        // 兼容旧调用保留，但强制长度下限 32（与原生生成 64 位 hex 一致）。
         @JavascriptInterface
         public String startLocalApi(final int port, final String token) {
             try {
+                String effectiveToken = token == null ? "" : token.trim();
+                if (effectiveToken.isEmpty()) {
+                    NamedSecretResult stored = decryptNamedSecretSecure(SECRET_LOCAL_API_TOKEN);
+                    if (stored.state == NamedSecretState.OK) {
+                        effectiveToken = stored.value;
+                    } else if (stored.state == NamedSecretState.MISSING) {
+                        effectiveToken = regenerateLocalApiTokenSecure();
+                    }
+                    if (effectiveToken.isEmpty()) {
+                        return "{\"ok\":false,\"error\":\"token_unavailable\"}";
+                    }
+                } else if (!isValidNamedSecretValue(SECRET_LOCAL_API_TOKEN, effectiveToken)) {
+                    return "{\"ok\":false,\"error\":\"token_too_short\"}";
+                }
                 synchronized (MainActivity.this) {
                     if (apiServer != null) { apiServer.stop(); apiServer = null; }
                     LocalApiServer server = new LocalApiServer(webView, new LocalApiServer.VersionProvider() {
                         @Override public String versionName() { return getAppVersionName(); }
-                    }, port, token);
+                    }, port, effectiveToken);
                     if (!server.start()) {
                         JSONObject o = new JSONObject();
                         o.put("ok", false);
@@ -1210,6 +1611,7 @@ public class MainActivity extends Activity {
                 o.put("ok", true);
                 o.put("running", run);
                 o.put("port", p);
+                o.put("hasToken", hasNamedSecretSecure(SECRET_LOCAL_API_TOKEN));
                 return o.toString();
             } catch (Exception e) {
                 return "{\"ok\":false}";
@@ -1218,13 +1620,53 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void exportBackup(final String fileName, final String json) {
-            saveTextFile(fileName, "application/json", json, "备份已保存");
+            if (json != null && json.length() > MAX_EXPORT_CONTENT_CHARS) {
+                showToast("备份内容过大，无法导出");
+                return;
+            }
+            saveTextFile(safeExportFileName(fileName), "application/json",
+                    json == null ? "" : json, "备份已保存");
         }
 
         @JavascriptInterface
         public void exportFile(final String fileName, final String mime, final String content) {
-            String m = (mime == null || mime.trim().isEmpty()) ? "application/octet-stream" : mime.trim();
-            saveTextFile(fileName, m, content == null ? "" : content, "文件已保存");
+            if (content != null && content.length() > MAX_EXPORT_CONTENT_CHARS) {
+                showToast("文件内容过大，无法导出");
+                return;
+            }
+            saveTextFile(safeExportFileName(fileName), safeExportMime(mime),
+                    content == null ? "" : content, "文件已保存");
+        }
+
+        // 导出防线：文件名去路径分隔符/控制字符并限长；mime 只允许
+        // 文本类白名单（本应用导出均为 JSON/CSV/纯文本），其余降为纯文本，
+        // 避免借 SAF 把任意内容伪装成可执行/安装包类型。
+        private String safeExportFileName(final String fileName) {
+            String name = fileName == null ? "" : fileName.trim();
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < name.length() && sb.length() < MAX_EXPORT_FILENAME_CHARS; i++) {
+                char ch = name.charAt(i);
+                if (ch < 0x20 || ch == 0x7f || ch == '/' || ch == '\\' || ch == ':'
+                        || ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>'
+                        || ch == '|') {
+                    sb.append('_');
+                } else {
+                    sb.append(ch);
+                }
+            }
+            String out = sb.toString().trim();
+            return out.isEmpty() ? "lizi-export.txt" : out;
+        }
+
+        private String safeExportMime(final String mime) {
+            String m = mime == null ? "" : mime.trim().toLowerCase(Locale.US);
+            int semi = m.indexOf(';');
+            if (semi >= 0) m = m.substring(0, semi).trim();
+            if (m.equals("application/json") || m.equals("text/csv")
+                    || m.equals("text/plain") || m.equals("text/markdown")) {
+                return m;
+            }
+            return "text/plain";
         }
 
         private void saveTextFile(final String fileName, final String mime, final String content, final String okMsg) {
@@ -1249,9 +1691,12 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void showToast(final String msg) {
+            if (!allowBridgeCall(toastCallTimes, 30, 60000L)) return;
+            final String text = ReminderReceiver.safeText(msg, 200);
+            if (text.isEmpty()) return;
             runOnUiThread(new Runnable() {
                 @Override public void run() {
-                    Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show();
+                    Toast.makeText(MainActivity.this, text, Toast.LENGTH_SHORT).show();
                 }
             });
         }
@@ -1343,7 +1788,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void cloudHttpRequestAsync(final String reqId, final String rawUrl, final String method,
                                            final String headersJson, final String body, final int timeoutMs) {
-            if (reqId == null || reqId.isEmpty()) return;
+            if (reqId == null || reqId.isEmpty() || reqId.length() > MAX_BRIDGE_REQ_ID_CHARS) return;
             submitNetworkRequest(reqId, cloudExecutor, cloudResponses, "window.__liziCloudResponse", new AsyncRequest() {
                 @Override public String execute() {
                     return cloudHttpRequestSync(rawUrl, method, headersJson, body, timeoutMs);
@@ -1355,10 +1800,44 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void aiHttpRequestAsync(final String reqId, final String rawUrl,
                                        final String body, final int timeoutMs) {
-            if (reqId == null || reqId.isEmpty()) return;
+            if (reqId == null || reqId.isEmpty() || reqId.length() > MAX_BRIDGE_REQ_ID_CHARS) return;
             submitNetworkRequest(reqId, cloudExecutor, cloudResponses, "window.__liziCloudResponse", new AsyncRequest() {
                 @Override public String execute() {
                     return cloudHttpRequestSync(rawUrl, "POST", null, body, timeoutMs, true);
+                }
+            });
+        }
+
+        // 云端 OCR 专用通道：JS 只传图片/地址，凭据与签名由原生完成。
+        @JavascriptInterface
+        public void baiduOcrRequestAsync(final String reqId, final String variant,
+                                         final String imageBase64, final int timeoutMs) {
+            if (reqId == null || reqId.isEmpty() || reqId.length() > MAX_BRIDGE_REQ_ID_CHARS) return;
+            submitNetworkRequest(reqId, cloudExecutor, cloudResponses, "window.__liziCloudResponse", new AsyncRequest() {
+                @Override public String execute() {
+                    return baiduOcrRequestSync(variant, imageBase64, timeoutMs);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void tencentOcrRequestAsync(final String reqId, final String region,
+                                           final String imageBase64, final int timeoutMs) {
+            if (reqId == null || reqId.isEmpty() || reqId.length() > MAX_BRIDGE_REQ_ID_CHARS) return;
+            submitNetworkRequest(reqId, cloudExecutor, cloudResponses, "window.__liziCloudResponse", new AsyncRequest() {
+                @Override public String execute() {
+                    return tencentOcrRequestSync(region, imageBase64, timeoutMs);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void customOcrRequestAsync(final String reqId, final String rawUrl,
+                                          final String body, final int timeoutMs) {
+            if (reqId == null || reqId.isEmpty() || reqId.length() > MAX_BRIDGE_REQ_ID_CHARS) return;
+            submitNetworkRequest(reqId, cloudExecutor, cloudResponses, "window.__liziCloudResponse", new AsyncRequest() {
+                @Override public String execute() {
+                    return customOcrRequestSync(rawUrl, body, timeoutMs);
                 }
             });
         }
@@ -1383,6 +1862,30 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public boolean clearAiApiKey() {
             return clearAiApiKeySecure();
+        }
+
+        // 命名密钥（云 OCR / 本地 API Token）：只暴露存/查/清，
+        // 没有任何回读明文的方法；名称走原生白名单。
+        @JavascriptInterface
+        public boolean saveNamedSecret(final String name, final String value) {
+            return saveNamedSecretSecure(name, value);
+        }
+
+        @JavascriptInterface
+        public boolean hasNamedSecret(final String name) {
+            return hasNamedSecretSecure(name);
+        }
+
+        @JavascriptInterface
+        public boolean clearNamedSecret(final String name) {
+            return clearNamedSecretSecure(name);
+        }
+
+        // 重新生成本地 API Token：新值一次性返回供用户抄录到客户端，
+        // 之后无法再查看（只能再次重新生成，旧 Token 随即失效）。
+        @JavascriptInterface
+        public String regenerateLocalApiToken() {
+            return regenerateLocalApiTokenSecure();
         }
 
         @JavascriptInterface
@@ -1423,8 +1926,10 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void notifyNow(final String id, final String title, final String message) {
+            if (!allowBridgeCall(notifyCallTimes, 20, 60000L)) return;
             try {
-                String key = (id == null || id.isEmpty()) ? "lizi_notice" : id;
+                String key = (id == null || id.isEmpty() || id.length() > 128)
+                        ? "lizi_notice" : id;
                 ReminderReceiver.showNotification(MainActivity.this, key, title, message,
                         ReminderReceiver.toolForId(key));
             } catch (Exception ignored) {}
@@ -1434,6 +1939,11 @@ public class MainActivity extends Activity {
         public void scheduleReminder(String id, long triggerAt, String title, String message) {
             try {
                 if (id == null || id.isEmpty() || id.length() > 128) return;
+                // 正常重排一次最多约 160 条（周期 100 + 每日 60），
+                // 600/分钟足够宽裕，只挡异常轰炸；触发时间限未来约 400 天内。
+                if (!allowBridgeCall(reminderCallTimes, 600, 60000L)) return;
+                long now = System.currentTimeMillis();
+                if (triggerAt > now + 400L * 24 * 3600 * 1000) return;
                 String t = ReminderReceiver.safeText(title, 60);
                 String m = ReminderReceiver.safeText(message, 240);
                 ReminderScheduler.schedule(MainActivity.this, id, triggerAt, t, m);
@@ -1527,7 +2037,7 @@ public class MainActivity extends Activity {
         public void webdavRequestAsync(final String reqId, final String rawUrl, final String method,
                                        final String user, final String pass, final String body,
                                        final int timeoutMs) {
-            if (reqId == null || reqId.isEmpty()) return;
+            if (reqId == null || reqId.isEmpty() || reqId.length() > MAX_BRIDGE_REQ_ID_CHARS) return;
             submitNetworkRequest(reqId, webdavExecutor, webdavResponses, "window.__liziWebdavResponse", new AsyncRequest() {
                 @Override public String execute() {
                     return webdavRequestSync(rawUrl, method, user, pass, body, timeoutMs);
@@ -1544,7 +2054,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void fxRatesAsync(final String reqId, final String provider) {
-            if (reqId == null || reqId.isEmpty()) return;
+            if (reqId == null || reqId.isEmpty() || reqId.length() > MAX_BRIDGE_REQ_ID_CHARS) return;
             submitNetworkRequest(reqId, fxExecutor, fxResponses, "window.__liziFxResponse", new AsyncRequest() {
                 @Override public String execute() {
                     return fxRequestSync(provider);

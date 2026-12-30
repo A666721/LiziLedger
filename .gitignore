@@ -12,6 +12,13 @@ local.properties
 # Signing material and local secrets (never commit these)
 *.jks
 *.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.cer
+*.crt
+*.der
 keystore/
 keystore.properties
 .env

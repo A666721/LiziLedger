@@ -357,6 +357,33 @@ vm.runInContext([
   extractFunction(appScript, 'sanitizeCloudOcrConfig'),
   extractConst(appScript, 'AI_VISION_DEFAULTS'),
   extractFunction(appScript, 'sanitizeAiVisionConfig'),
+  extractFunction(appScript, 'sanitizeAlertStateValue'),
+  extractConst(appScript, 'GLOBAL_API_CFG_KEY'),
+  'var globalApiCfgCache = null; var globalApiCfgDirty = false; var apiCfgMigratedLegacy = false; var legacyApiTokenPending = ""; var apiSessionToken = ""; var apiRuntime = { running: false, port: 0 };',
+  extractFunction(appScript, 'sanitizeApiCfgValue'),
+  extractFunction(appScript, 'legacyApiTokenValue'),
+  extractFunction(appScript, 'readGlobalApiCfgRaw'),
+  extractFunction(appScript, 'readGlobalApiCfg'),
+  extractFunction(appScript, 'persistGlobalApiCfg'),
+  extractFunction(appScript, 'clearGlobalApiCfg'),
+  extractFunction(appScript, 'globalApiCfg'),
+  extractFunction(appScript, 'nativeSecretBridge'),
+  extractFunction(appScript, 'migrateLegacyApiTokenToNative'),
+  extractFunction(appScript, 'migrateLegacyApiCfg'),
+  extractFunction(appScript, 'sanitizeLocalRecord'),
+  extractFunction(appScript, 'sanitizeLocalRecords'),
+  extractFunction(appScript, 'sanitizeLocalLedger'),
+  extractFunction(appScript, 'apiNative'),
+  extractFunction(appScript, 'apiCfg'),
+  extractFunction(appScript, 'apiStopServer'),
+  extractFunction(appScript, 'apiHasStoredToken'),
+  extractFunction(appScript, 'apiRegenerateTokenNative'),
+  extractFunction(appScript, 'apiClearStoredToken'),
+  extractFunction(appScript, 'apiRefreshRuntime'),
+  extractFunction(appScript, 'apiStartServer'),
+  extractFunction(appScript, 'apiStopAndClearGlobalCfg'),
+  extractFunction(appScript, 'apiRestoreGlobalCfg'),
+  extractFunction(appScript, 'apiInit'),
   extractFunction(appScript, 'normalizeMetaObject'),
   extractFunction(appScript, 'newLedgerObject'),
   extractFunction(appScript, 'activeLedger'),
@@ -1084,58 +1111,95 @@ assert.strictEqual(new Set(apiRuntime.state.records.map(r => r.id)).size, 120 - 
 assert.strictEqual(JSON.parse(apiRuntime.savedJson).records.length, 120 - burstDeleted);
 assert.strictEqual(JSON.parse(apiRuntime.savedJson).meta.deletedRecords.length, burstDeleted);
 
-// 8.4 API Token 必须使用密码学安全随机数；不可用时拒绝生成并保持原 Token
+// 8.4 API Token 原生生成/存储：JS 不生成、不回读、不传明文给 startLocalApi
 const tokenSandbox = { state: { meta: {} }, toasts: [] };
 let nativeStartCalls = 0;
-let lastStartedToken = '';
+let lastStartedToken = null;
+let nativeStoredToken = '';
+let nativeRegenCalls = 0;
 vm.createContext(tokenSandbox);
 vm.runInContext('window = globalThis;', tokenSandbox);
 tokenSandbox.apiRuntime = { running: false, port: 0 };
+tokenSandbox.confirm = function(){ return true; };
 tokenSandbox.LizhiNative = {
   localApiStatus: function(){ return '{"running":false}'; },
   stopLocalApi: function(){},
-  startLocalApi: function(port, token){ nativeStartCalls++; lastStartedToken = token; return '{"ok":true}'; }
+  startLocalApi: function(port, token){ nativeStartCalls++; lastStartedToken = token; return '{"ok":true}'; },
+  hasNamedSecret: function(name){ return name === 'local_api_token' && !!nativeStoredToken; },
+  clearNamedSecret: function(name){ if (name === 'local_api_token') nativeStoredToken = ''; return true; },
+  regenerateLocalApiToken: function(){
+    nativeRegenCalls++;
+    nativeStoredToken = 'a'.repeat(64);
+    return nativeStoredToken;
+  }
 };
-tokenSandbox.save = function(){};
+tokenSandbox.localStorage = (function(){ const m = new Map(); return { getItem: k => m.has(k) ? m.get(k) : null, setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k), _map: m }; })();
+tokenSandbox.save = function(){ return true; };
 tokenSandbox.renderToolPage = function(){};
 tokenSandbox.render = function(){};
 tokenSandbox.toast = function(msg){ tokenSandbox.toasts.push(msg); };
 vm.runInContext([
-  extractFunction(appScript, 'apiNewToken'),
-  extractFunction(appScript, 'apiEnsureToken'),
+  extractConst(appScript, 'GLOBAL_API_CFG_KEY'),
+  'var globalApiCfgCache = null; var globalApiCfgDirty = false; var apiCfgMigratedLegacy = false; var legacyApiTokenPending = ""; var apiSessionToken = "";',
+  extractFunction(appScript, 'sanitizeApiCfgValue'),
+  extractFunction(appScript, 'legacyApiTokenValue'),
+  extractFunction(appScript, 'readGlobalApiCfgRaw'),
+  extractFunction(appScript, 'readGlobalApiCfg'),
+  extractFunction(appScript, 'persistGlobalApiCfg'),
+  extractFunction(appScript, 'clearGlobalApiCfg'),
+  extractFunction(appScript, 'globalApiCfg'),
+  extractFunction(appScript, 'nativeSecretBridge'),
+  extractFunction(appScript, 'migrateLegacyApiTokenToNative'),
   extractFunction(appScript, 'apiNative'),
   extractFunction(appScript, 'apiCfg'),
+  extractFunction(appScript, 'apiStopServer'),
+  extractFunction(appScript, 'apiHasStoredToken'),
+  extractFunction(appScript, 'apiRegenerateTokenNative'),
+  extractFunction(appScript, 'apiClearStoredToken'),
   extractFunction(appScript, 'apiStartServer'),
   extractFunction(appScript, 'apiRegenToken')
 ].join('\n'), tokenSandbox);
 
-assert.throws(function(){ tokenSandbox.apiNewToken(); }, /安全随机数/, 'crypto unavailable must throw');
-assert.strictEqual(tokenSandbox.apiEnsureToken(), '');
-assert.strictEqual(tokenSandbox.state.meta.api.token, '');
+// 首次开启：原生生成并一次性暂存展示，startLocalApi 只收到空 token；
+// 全局配置与账本 meta 都不存 Token 明文
 let tokenStart = JSON.parse(JSON.stringify(tokenSandbox.apiStartServer()));
-assert.strictEqual(tokenStart.ok, false);
-assert.strictEqual(tokenStart.error, 'secure_random_unavailable');
-assert.strictEqual(nativeStartCalls, 0);
-
-tokenSandbox.state.meta.api.token = 'existing-token-1234567890';
-tokenSandbox.state.meta.api.enabled = true;
-tokenSandbox.apiRegenToken();
-assert.strictEqual(tokenSandbox.state.meta.api.token, 'existing-token-1234567890', 'failed regen must keep old token');
-assert(tokenSandbox.toasts.some(function(t){ return t.includes('安全随机数'); }));
-
-tokenSandbox.crypto = {
-  getRandomValues: function(bytes){
-    for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 17 + 3) & 255;
-    return bytes;
-  }
-};
-const secureToken = tokenSandbox.apiNewToken();
-assert(/^[0-9a-f]{64}$/.test(secureToken), 'secure token must be 256-bit hex');
-tokenSandbox.state.meta.api.token = '';
+assert.strictEqual(tokenStart.ok, true);
+assert.strictEqual(nativeRegenCalls, 1, 'first start must generate token natively');
+assert.strictEqual(lastStartedToken, '', 'JS must not pass token plaintext to startLocalApi');
+assert.strictEqual(tokenSandbox.state.meta.api, undefined, 'API 配置不应再存账本 meta');
+assert.strictEqual(tokenSandbox.apiCfg().token, undefined, '全局配置不应含 Token 字段');
+assert(!String(tokenSandbox.localStorage._map.get('lizi_local_api_v1') || '').includes('a'.repeat(64)), '全局 key 不应含 Token 明文');
+assert.strictEqual(vm.runInContext('apiSessionToken', tokenSandbox), 'a'.repeat(64));
+// 已有 Token：不再生成，直接原生取用
 tokenStart = JSON.parse(JSON.stringify(tokenSandbox.apiStartServer()));
 assert.strictEqual(tokenStart.ok, true);
-assert.strictEqual(lastStartedToken, secureToken);
-assert.strictEqual(nativeStartCalls, 1);
+assert.strictEqual(nativeRegenCalls, 1, 'existing stored token must not be regenerated on start');
+assert.strictEqual(lastStartedToken, '');
+// 重新生成：原生轮换，state/全局配置仍无明文
+tokenSandbox.apiCfg().enabled = true;
+tokenSandbox.apiRegenToken();
+assert.strictEqual(nativeRegenCalls, 2);
+assert.strictEqual(tokenSandbox.state.meta.api, undefined);
+assert.strictEqual(tokenSandbox.apiCfg().token, undefined);
+assert(tokenSandbox.toasts.some(function(t){ return t.includes('仅本次显示'); }));
+// 清空数据保存成功后清原生 Token：Keystore 与会话展示值一并清除
+assert.strictEqual(tokenSandbox.apiClearStoredToken(), true);
+assert.strictEqual(nativeStoredToken, '', 'clear must remove native token');
+assert.strictEqual(vm.runInContext('apiSessionToken', tokenSandbox), '');
+// 重新生成后重启失败：禁用配置并明确提示服务未重启
+tokenSandbox.LizhiNative.startLocalApi = function(){ return '{"ok":false,"error":"port_in_use"}'; };
+tokenSandbox.apiCfg().enabled = true;
+tokenSandbox.apiRegenToken();
+assert.strictEqual(tokenSandbox.apiCfg().enabled, false, 'restart failure must disable cfg');
+assert(tokenSandbox.toasts.some(function(t){ return t.includes('服务未重启'); }));
+// 原生生成失败：拒绝启动，不降级 JS 生成
+nativeStoredToken = '';
+tokenSandbox.LizhiNative.regenerateLocalApiToken = function(){ return ''; };
+const startsBefore = nativeStartCalls;
+tokenStart = JSON.parse(JSON.stringify(tokenSandbox.apiStartServer()));
+assert.strictEqual(tokenStart.ok, false);
+assert.strictEqual(tokenStart.error, 'token_unavailable');
+assert.strictEqual(nativeStartCalls, startsBefore, 'must not start server without token');
 
 // 8.5 多来源汇率同步：响应转换、24 小时过期、失败回退、手动/自动双数据互不覆盖
 const fxSandbox = { state: { meta: { fxRates: { USD: 7.2 }, fxAutoRates: { EUR: 7.8 }, fxMode: 'manual', fxAutoSync: false, fxRateDate: '', fxSyncAt: 0, fxSource: '' } }, toasts: [], ui: { tool: 'other' } };
@@ -2166,3 +2230,350 @@ assert(html.includes('data-action="quarantine-export"') && html.includes('data-a
 assert(html.includes('包含全部账本与敏感信息'), '隔离副本导出应警告含敏感信息');
 assert((html.match(/touchRecord\(rec, rec\.createdAt\)/g) || []).length >= 6, '新增类路径（手动/OCR/Excel/银行/API）应打戳');
 console.log('HTML conflict/tombstone/quarantine checks passed');
+
+// 13. 全量审核 Top5 第1/3/4(JS)项：API 配置全局化、去 CDN+CSP、loadState 完整清洗
+function resetGlobalApiSandbox(store) {
+  backupSandbox.localStorage = mockLocalStorage(store);
+  backupSandbox.nativeSecrets = {};
+  backupSandbox.window = { scrollTo: function(){}, LizhiNative: {
+    saveNamedSecret: function(name, value){ backupSandbox.nativeSecrets[name] = value; return true; },
+    hasNamedSecret: function(name){ return !!backupSandbox.nativeSecrets[name]; },
+    clearNamedSecret: function(name){ delete backupSandbox.nativeSecrets[name]; return true; }
+  } };
+  vm.runInContext('globalApiCfgCache = null; globalApiCfgDirty = false; apiCfgMigratedLegacy = false; legacyApiTokenPending = ""; apiSessionToken = ""; corruptStateNotice = null; apiRuntime = { running: false, port: 0 };', backupSandbox);
+}
+// 13.1 配置迁移：多账本时取已启用者(当前账本未启用),Token 进 Keystore 不进全局 key,账本内旧配置删除
+const tokA = 'token-a-disabled-0001-' + 'a'.repeat(20);
+const tokB = 'token-b-enabled-0002-' + 'b'.repeat(20);
+const tokA2 = 'token-a-enabled-0003-' + 'c'.repeat(20);
+const tokB2 = 'token-b-enabled-0004-' + 'd'.repeat(20);
+const tokG = 'token-global-0005-' + 'e'.repeat(20);
+const migStore = new Map();
+migStore.set('lizi_ledger_v1', JSON.stringify({
+  version: 4, activeLedgerId: 'l_a',
+  ledgers: [
+    { id: 'l_a', name: 'A', icon: '🏠', template: 'daily', budget: 0, records: [], meta: { api: { enabled: false, port: 18765, token: tokA } } },
+    { id: 'l_b', name: 'B', icon: '📒', template: 'daily', budget: 0, records: [], meta: { api: { enabled: true, port: 19001, token: tokB } } }
+  ]
+}));
+resetGlobalApiSandbox(migStore);
+backupSandbox.state = backupSandbox.loadState();
+assert.deepStrictEqual(JSON.parse(migStore.get('lizi_local_api_v1')), { enabled: true, port: 19001 }, '迁移应取已启用账本配置且全局 key 只存 enabled/port');
+assert(!migStore.get('lizi_local_api_v1').includes(tokB), '全局 key 不应含 Token 明文');
+assert.strictEqual(backupSandbox.nativeSecrets.local_api_token, tokB, '旧 Token 应迁入 Keystore');
+assert.strictEqual(backupSandbox.apiCfg().token, undefined);
+backupSandbox.state.ledgers.forEach(function(l){ assert.strictEqual(l.meta.api, undefined, '迁移后账本内旧 api 配置应删除'); });
+assert.strictEqual(JSON.stringify(backupSandbox.buildBackupObject()).includes(tokB), false, '备份导出不应含 API Token');
+// 当前账本已启用时优先当前账本;全局 key 已存在时以全局为准,其旧明文 Token 同样迁 Keystore 并从 key 去掉
+const migStore2 = new Map();
+migStore2.set('lizi_ledger_v1', JSON.stringify({
+  version: 4, activeLedgerId: 'l_a',
+  ledgers: [
+    { id: 'l_a', name: 'A', records: [], meta: { api: { enabled: true, port: 18766, token: tokA2 } } },
+    { id: 'l_b', name: 'B', records: [], meta: { api: { enabled: true, port: 19002, token: tokB2 } } }
+  ]
+}));
+resetGlobalApiSandbox(migStore2);
+backupSandbox.loadState();
+assert.strictEqual(backupSandbox.nativeSecrets.local_api_token, tokA2, '当前账本已启用时应优先当前账本 Token');
+migStore2.set('lizi_local_api_v1', JSON.stringify({ enabled: false, port: 18770, token: tokG }));
+resetGlobalApiSandbox(migStore2);
+backupSandbox.loadState();
+assert.strictEqual(backupSandbox.nativeSecrets.local_api_token, tokG, '全局 key 旧明文 Token 应迁入 Keystore');
+assert.deepStrictEqual(JSON.parse(migStore2.get('lizi_local_api_v1')), { enabled: false, port: 18770 }, '全局配置已存在时不应被旧账本配置覆盖且应去掉明文 Token');
+assert.strictEqual(backupSandbox.apiCfg().enabled, false);
+// 独立 HTML 版无桥:旧 Token 暂留全局 key pending 待重试,不静默丢弃;下次有桥启动时迁入并去掉明文
+const migStore3 = new Map();
+migStore3.set('lizi_ledger_v1', JSON.stringify({
+  version: 4, activeLedgerId: 'l_a',
+  ledgers: [{ id: 'l_a', name: 'A', records: [], meta: { api: { enabled: true, port: 18765, token: tokB } } }]
+}));
+resetGlobalApiSandbox(migStore3);
+backupSandbox.window = { scrollTo: function(){} };
+backupSandbox.loadState();
+assert.strictEqual(JSON.parse(migStore3.get('lizi_local_api_v1')).token, tokB, '无桥时旧 Token 应 pending 暂留待迁移');
+resetGlobalApiSandbox(migStore3);
+backupSandbox.loadState();
+assert.strictEqual(backupSandbox.nativeSecrets.local_api_token, tokB, '有桥重启后 pending Token 应迁入 Keystore');
+assert.deepStrictEqual(JSON.parse(migStore3.get('lizi_local_api_v1')), { enabled: true, port: 18765 }, 'pending 迁移后全局 key 应去掉明文 Token');
+
+// 13.2 切/新建/删账本配置与原生 Token 不变、服务不停;清空停服务清配置,保存成功后清原生 Token,失败回滚可复用旧 Token
+const switchStore = new Map();
+resetGlobalApiSandbox(switchStore);
+setupTwoLedgers();
+backupSandbox.localStorage = mockLocalStorage(switchStore);
+vm.runInContext("globalApiCfgCache = { enabled: true, port: 18765 }; persistGlobalApiCfg();", backupSandbox);
+const tokSwitch = 'token-global-switch-' + 'f'.repeat(20);
+backupSandbox.nativeSecrets.local_api_token = tokSwitch;
+let apiStopCalls = 0; let apiStartCalls = [];
+backupSandbox.window = { scrollTo: function(){}, LizhiNative: Object.assign({}, backupSandbox.window.LizhiNative, {
+  startLocalApi: function(port, token){ apiStartCalls.push([port, token]); return '{"ok":true}'; },
+  stopLocalApi: function(){ apiStopCalls++; },
+  localApiStatus: function(){ return '{"running":true,"port":18765}'; }
+}) };
+assert.strictEqual(backupSandbox.switchLedger('l_b'), true);
+assert.deepStrictEqual(plain(backupSandbox.apiCfg()), { enabled: true, port: 18765 }, '切账本不应改变全局 API 配置');
+assert.strictEqual(apiStopCalls, 0, '切账本不应停本地 API 服务');
+assert.strictEqual(backupSandbox.createLedger('新账本2', 'daily'), true);
+assert.deepStrictEqual(plain(backupSandbox.apiCfg()), { enabled: true, port: 18765 }, '新建账本不应复制/重置 API 配置');
+assert.strictEqual(backupSandbox.state.meta.api, undefined, '新建账本 meta 不应含 api 配置');
+const createdId = backupSandbox.state.activeLedgerId;
+assert.strictEqual(backupSandbox.deleteLedger(createdId), true);
+assert.deepStrictEqual(plain(backupSandbox.apiCfg()), { enabled: true, port: 18765 }, '删账本不应改变全局 API 配置');
+assert.strictEqual(backupSandbox.nativeSecrets.local_api_token, tokSwitch, '切/新建/删账本不应改变原生 Token');
+assert.strictEqual(apiStopCalls, 0, '删账本不应停本地 API 服务');
+const prevCfgForClear = backupSandbox.apiStopAndClearGlobalCfg();
+assert.strictEqual(apiStopCalls, 1, '清空数据应停本地 API 服务');
+assert.deepStrictEqual(plain(prevCfgForClear), { enabled: true, port: 18765 });
+assert.strictEqual(backupSandbox.apiCfg().enabled, false);
+assert.strictEqual(switchStore.has('lizi_local_api_v1'), false, '清空后全局配置 key 应删除');
+assert.strictEqual(backupSandbox.nativeSecrets.local_api_token, tokSwitch, '清空保存成功前不应清原生 Token,回滚需复用');
+backupSandbox.apiRestoreGlobalCfg(prevCfgForClear);
+assert.deepStrictEqual(plain(backupSandbox.apiCfg()), { enabled: true, port: 18765 }, '清空保存失败回滚应恢复配置');
+assert.deepStrictEqual(apiStartCalls[apiStartCalls.length - 1], [18765, ''], '回滚应以原生 Token 重启服务,JS 不传明文');
+// 清空保存成功后:停服清配置 + 清原生 Token
+backupSandbox.apiStopAndClearGlobalCfg();
+assert.strictEqual(apiStopCalls, 2);
+assert.strictEqual(backupSandbox.apiClearStoredToken(), true);
+assert.strictEqual(backupSandbox.nativeSecrets.local_api_token, undefined, '清空保存成功后应清除原生 Token');
+// pending Token 清空回滚:保存失败时 pending 明文随配置一并恢复,不丢失
+vm.runInContext("legacyApiTokenPending = '" + tokSwitch + "'; globalApiCfgCache = { enabled: true, port: 18765 }; persistGlobalApiCfg();", backupSandbox);
+const prevPending = backupSandbox.apiStopAndClearGlobalCfg();
+assert.strictEqual(switchStore.has('lizi_local_api_v1'), false);
+backupSandbox.apiRestoreGlobalCfg(prevPending);
+assert.strictEqual(vm.runInContext('legacyApiTokenPending', backupSandbox), tokSwitch, '回滚应恢复 pending Token');
+assert.strictEqual(JSON.parse(switchStore.get('lizi_local_api_v1')).token, tokSwitch);
+// apiInit 对齐:已禁用但服务在跑 -> 停服
+vm.runInContext("legacyApiTokenPending = ''; globalApiCfgCache = { enabled: false, port: 18765 };", backupSandbox);
+backupSandbox.apiInit();
+assert.strictEqual(apiStopCalls, 4, '配置已禁用但服务在跑时 apiInit 应停服');
+assert(html.includes('apiStopAndClearGlobalCfg()') && html.includes('apiClearStoredToken()') && html.includes('关闭本地 API 服务、清除其 Token'), '清空数据入口应停服清配置清 Token 且文案一致');
+
+// 13.3 loadState 完整清洗:非法 type/金额/日期/id 丢弃计数,合法保留,原始数据隔离
+const dirtyRaw = JSON.stringify({
+  version: 4, activeLedgerId: 'l_a',
+  ledgers: [
+    { id: 'l_a', name: 'A', icon: '🏠', template: 'daily', budget: 'bad-budget', meta: { evilField: '<img src=x onerror=1>', lastPay: 'evil', alertState: { month: 'bad', total: { '80': true, x: true }, cat: { food: { '100': true } } } }, records: [
+      { id: 'ok1', type: 'expense', amount: 1200, cat: 'food', date: '2026-12-01', time: '12:30', note: '午餐', pay: 'wechat', source: 'api', createdAt: 1700000000000 },
+      { id: 'ok2', type: 'transfer', amount: 5000, cat: 'transfer', date: '2026-12-02', fromAcct: '卡A', toAcct: '卡B' },
+      { id: 'ok3', type: 'income', amount: 9000000000000, cat: '"><svg onload=1>', date: '2024-02-29', note: 'x'.repeat(100) },
+      { id: 'bad_type', type: 'expense"><img src=x onerror=1>', amount: 100, cat: 'food', date: '2026-12-01' },
+      { id: 'bad_float', type: 'expense', amount: 12.5, cat: 'food', date: '2026-12-01' },
+      { id: 'bad_neg', type: 'expense', amount: -100, cat: 'food', date: '2026-12-01' },
+      { id: 'bad_str', type: 'expense', amount: '100', cat: 'food', date: '2026-12-01' },
+      { id: 'bad_huge', type: 'expense', amount: 9000000000001, cat: 'food', date: '2026-12-01' },
+      { id: 'bad_date', type: 'expense', amount: 100, cat: 'food', date: '2026-02-30' },
+      { id: 'bad_date2', type: 'expense', amount: 100, cat: 'food', date: '2026/12/01' },
+      { id: 'ok1', type: 'expense', amount: 999, cat: 'food', date: '2026-12-03' },
+      { id: 'bad id!', type: 'expense', amount: 100, cat: 'food', date: '2026-12-01' },
+      null
+    ] },
+    { id: 'l_a', name: '重复ID账本', records: [{ id: 'ok_dup_ledger', type: 'expense', amount: 100, cat: 'food', date: '2026-12-01' }], meta: {} }
+  ]
+});
+const dirtyStore = new Map([['lizi_ledger_v1', dirtyRaw]]);
+resetGlobalApiSandbox(dirtyStore);
+const dirtyState = backupSandbox.loadState();
+assert.deepStrictEqual(plain(dirtyState.records.map(function(r){ return r.id; })), ['ok1', 'ok2', 'ok3'], '合法记录应保留,非法 type/金额/日期/重复id 应丢弃');
+assert.strictEqual(dirtyState.records[0].source, 'api', '合法 source=api 不应被改写');
+assert.strictEqual(dirtyState.records[2].cat, 'other', '非法 cat 应归 other');
+assert.strictEqual(dirtyState.records[2].note.length, 40, '超长 note 应截断');
+assert.strictEqual(dirtyState.ledgers.length, 2, '重复账本 id 应修复保留而非丢整账本');
+assert.notStrictEqual(dirtyState.ledgers[1].id, 'l_a');
+assert.strictEqual(dirtyState.ledgers[1].records.length, 1);
+assert.strictEqual(dirtyState.budget, 0, '非法预算应归 0');
+assert.strictEqual(dirtyState.meta.evilField, undefined, '未知 meta 字段应被白名单清除');
+assert.strictEqual(dirtyState.meta.lastPay, '', '非法 lastPay 应清除');
+assert.deepStrictEqual(plain(dirtyState.meta.alertState), { month: '', total: { '80': true }, cat: { food: { '100': true } } });
+assert.strictEqual(backupSandbox.corruptStateNotice.partial, true);
+assert.strictEqual(backupSandbox.corruptStateNotice.dropped, 10, '非法条目应计数: ' + backupSandbox.corruptStateNotice.dropped);
+assert(backupSandbox.corruptStateNotice.repaired >= 2, '预算/账本id 修复应计数');
+assert.strictEqual(dirtyStore.get(backupSandbox.corruptStateNotice.key), dirtyRaw, '清洗丢弃时原始数据应隔离保留');
+// 合法旧数据不误杀:空 time、无 createdAt、_timeAuto 保留且不触发隔离
+const cleanOldRaw = JSON.stringify({
+  version: 4, activeLedgerId: 'l_a',
+  ledgers: [{ id: 'l_a', name: 'A', records: [
+    { id: 'old1', type: 'expense', amount: 100, cat: 'food', date: '2020-01-01', time: '', note: '旧记录', _timeAuto: true }
+  ], budget: 100000, meta: {} }]
+});
+const cleanOldStore = new Map([['lizi_ledger_v1', cleanOldRaw]]);
+resetGlobalApiSandbox(cleanOldStore);
+const cleanOldState = backupSandbox.loadState();
+assert.strictEqual(cleanOldState.records.length, 1);
+assert.strictEqual(cleanOldState.records[0].time, '');
+assert.strictEqual(cleanOldState.records[0].createdAt, 0);
+assert.strictEqual(cleanOldState.records[0]._timeAuto, true);
+assert.strictEqual(backupSandbox.corruptStateNotice, null, '合法旧数据不应触发损坏隔离');
+
+// 13.4 去 CDN + CSP:应用脚本无远程脚本回退(内嵌库默认字符串与汇率原生数据源不在此列)
+['loadScript', 'OCR_HOSTS', 'createWorkerOnHost', 'fastly.jsdelivr', 'cdnjs.cloudflare.com', 'unpkg.com', 'tesseract.js@', 'pdf.worker.min.js'].forEach(function(bad){
+  assert.strictEqual(appScript.includes(bad), false, '应用脚本不应残留 CDN 回退: ' + bad);
+});
+assert(html.includes('内置 OCR 引擎没有加载成功'), 'OCR 内嵌缺失应明确报错');
+assert(html.includes('内置离线识别资源缺失'), 'OCR Worker 内嵌缺失应明确报错');
+assert(html.includes('内置 PDF 解析组件缺失'), 'PDF Worker 内嵌缺失应明确报错');
+assert(html.includes("default-src 'none'"), 'CSP 应 default-src none 兜底');
+assert(html.includes("script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:"), 'CSP script 仅内嵌+WASM+blob');
+assert(html.includes("style-src 'unsafe-inline'"), 'CSP style 仅内嵌');
+assert(html.includes('img-src blob: data:'), 'CSP img 仅 blob 预览与 data 头像');
+assert(html.includes('worker-src blob:'), 'CSP worker 仅 blob 内嵌 Worker');
+assert(html.includes('connect-src https: blob: data:'), 'CSP connect 仅 https 直连与 blob/data');
+assert(html.includes("frame-src 'none'") && html.includes("font-src 'none'") && html.includes("manifest-src 'none'"), 'CSP 应拒绝 frame/font/manifest');
+console.log('HTML global-api/cdn/csp/loadstate checks passed');
+// 14. 全量审核 Top5 第2/4项：云密钥/API Token 迁 Keystore（mock 桥）+ 桥防线静态断言
+(function(){
+  const store = new Map();
+  const secretSandbox = {
+    console, setTimeout, clearTimeout, URL,
+    toasts: [],
+    localStorage: {
+      get length(){ return store.size; },
+      key: function(i){ return Array.from(store.keys())[i] || null; },
+      getItem: function(k){ return store.has(k) ? store.get(k) : null; },
+      setItem: function(k, v){ store.set(k, String(v)); },
+      removeItem: function(k){ store.delete(k); }
+    }
+  };
+  secretSandbox.window = secretSandbox;
+  secretSandbox.state = {
+    activeLedgerId: 'l1',
+    meta: {
+      cloudOcr: { enabled: true, provider: 'baidu', baiduApiKey: 'BAIDU-API-KEY-PLAIN', baiduSecretKey: 'BAIDU-SECRET-PLAIN', baiduVariant: 'general_basic', tencentSecretId: '', tencentSecretKey: '', tencentRegion: 'ap-guangzhou', customUrl: '', customKey: '' },
+      api: { enabled: true, port: 18765, token: 'f'.repeat(64) }
+    },
+    ledgers: []
+  };
+  secretSandbox.state.ledgers = [
+    { id: 'l1', meta: secretSandbox.state.meta },
+    { id: 'l2', meta: { cloudOcr: { provider: 'tencent', tencentSecretId: 'TENCENT-ID-PLAIN', tencentSecretKey: 'TENCENT-KEY-PLAIN', customKey: 'CUSTOM-TOKEN-PLAIN' }, api: { enabled: false, port: 18765, token: 'short' } } }
+  ];
+  store.set('lizi_ledger_corrupt_1', JSON.stringify({ meta: { cloudOcr: { baiduSecretKey: 'BAIDU-SECRET-PLAIN' }, api: { token: 'f'.repeat(64) } } }));
+  const nativeSecrets = {};
+  const ocrCalls = [];
+  secretSandbox.LizhiNative = {
+    saveNamedSecret: function(name, value){ nativeSecrets[name] = value; return true; },
+    hasNamedSecret: function(name){ return !!nativeSecrets[name]; },
+    clearNamedSecret: function(name){ delete nativeSecrets[name]; return true; },
+    baiduOcrRequestAsync: function(id, variant, body, ms){ ocrCalls.push({ kind: 'baidu', variant, body, ms }); secretSandbox.window.__liziCloudResponse(id); },
+    tencentOcrRequestAsync: function(id, region, body, ms){ ocrCalls.push({ kind: 'tencent', region, body, ms }); secretSandbox.window.__liziCloudResponse(id); },
+    customOcrRequestAsync: function(id, url, body, ms){ ocrCalls.push({ kind: 'custom', url, body, ms }); secretSandbox.window.__liziCloudResponse(id); },
+    takeCloudResponse: function(){
+      return JSON.stringify({ ok: true, status: 200, body: JSON.stringify({
+        words_result: [{ words: '午餐 25.00' }],
+        Response: { TextDetections: [{ DetectedText: '午餐 25.00' }] },
+        text: '午餐 25.00'
+      }) });
+    },
+    approveCloudOcrHost: function(){ return true; },
+    getApprovedCloudOcrHost: function(){ return ''; }
+  };
+  secretSandbox.esc = function(v){ return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'); };
+  secretSandbox.own = function(o, k){ return Object.prototype.hasOwnProperty.call(o, k); };
+  secretSandbox.toast = function(msg){ secretSandbox.toasts.push(msg); };
+  secretSandbox.savedJson = '';
+  secretSandbox.save = function(){ secretSandbox.savedJson = JSON.stringify(secretSandbox.state); return true; };
+  vm.createContext(secretSandbox);
+  vm.runInContext([
+    extractConst(appScript, 'CLOUD_PROVIDERS'),
+    extractConst(appScript, 'CORRUPT_STORE_PREFIX'),
+    extractConst(appScript, 'GLOBAL_API_CFG_KEY'),
+    'var globalApiCfgCache = null; var globalApiCfgDirty = false; var legacyApiTokenPending = "";',
+    extractFunction(appScript, 'sanitizeApiCfgValue'),
+    extractFunction(appScript, 'persistGlobalApiCfg'),
+    extractFunction(appScript, 'legacyApiTokenValue'),
+    extractFunction(appScript, 'migrateLegacyApiTokenToNative'),
+    extractFunction(appScript, 'cloudProviderName'),
+    extractFunction(appScript, 'getCloudCfg'),
+    appScript.slice(appScript.indexOf('const CLOUD_SECRET_FIELDS'), appScript.indexOf('function nativeSecretBridge')),
+    extractFunction(appScript, 'nativeSecretBridge'),
+    extractFunction(appScript, 'cloudSecureAvailable'),
+    extractFunction(appScript, 'cloudHasSecret'),
+    extractFunction(appScript, 'cloudLegacyPlaintextFields'),
+    extractFunction(appScript, 'scrubLegacySecretText'),
+    extractFunction(appScript, 'listCorruptQuarantineKeys'),
+    extractFunction(appScript, 'scrubQuarantineSecrets'),
+    extractFunction(appScript, 'migrateLegacySecretsToNative'),
+    extractFunction(appScript, 'cloudCfgReady'),
+    extractFunction(appScript, 'cloudCfgMissingHint'),
+    appScript.slice(appScript.indexOf('const liziCloudPending'), appScript.indexOf('function nativeAiRequest')),
+    extractFunction(appScript, 'cloudExtractCustomText'),
+    'async ' + extractFunction(appScript, 'cloudOcrBaidu'),
+    'async ' + extractFunction(appScript, 'cloudOcrTencent'),
+    'async ' + extractFunction(appScript, 'cloudOcrCustom'),
+    'async ' + extractFunction(appScript, 'cloudOcrRequest'),
+    extractFunction(appScript, 'approvedHostRowHTML'),
+    extractFunction(appScript, 'cloudCardHTML')
+  ].join('\n'), secretSandbox);
+
+  const stats = secretSandbox.migrateLegacySecretsToNative();
+  assert.strictEqual(stats.failed, 0);
+  assert.strictEqual(nativeSecrets.baidu_api_key, 'BAIDU-API-KEY-PLAIN');
+  assert.strictEqual(nativeSecrets.baidu_secret_key, 'BAIDU-SECRET-PLAIN');
+  assert.strictEqual(nativeSecrets.tencent_secret_id, 'TENCENT-ID-PLAIN');
+  assert.strictEqual(nativeSecrets.custom_ocr_key, 'CUSTOM-TOKEN-PLAIN');
+  assert.strictEqual(nativeSecrets.local_api_token, 'f'.repeat(64));
+  const stateJson = JSON.stringify(secretSandbox.state);
+  ['BAIDU-API-KEY-PLAIN', 'BAIDU-SECRET-PLAIN', 'TENCENT-ID-PLAIN', 'TENCENT-KEY-PLAIN', 'CUSTOM-TOKEN-PLAIN', 'f'.repeat(64)]
+    .forEach(function(v){ assert(!stateJson.includes(v), 'state must not retain plaintext secret: ' + v); });
+  assert(!secretSandbox.savedJson.includes('BAIDU-SECRET-PLAIN'), 'saved state must not contain plaintext');
+  assert(!String(store.get('lizi_ledger_corrupt_1')).includes('BAIDU-SECRET-PLAIN'), 'quarantine copy must be scrubbed');
+  assert(!String(store.get('lizi_ledger_corrupt_1')).includes('f'.repeat(64)), 'quarantine copy must not retain api token');
+  assert.strictEqual(secretSandbox.cloudCfgReady(), true, 'baidu ready via native has-check');
+
+  // 设置页不回填明文
+  const card = secretSandbox.cloudCardHTML();
+  assert(!card.includes('BAIDU-API-KEY-PLAIN') && !card.includes('BAIDU-SECRET-PLAIN'), 'settings must not refill plaintext');
+  assert(card.includes('已安全保存') && card.includes('data-cloud-secret="baiduApiKey"'));
+  assert(card.includes('data-action="cloud-save-secrets"') && card.includes('data-action="cloud-clear-secrets"'));
+
+  // 云请求只传图片/地址，不带任何密钥明文
+  return (async function(){
+    const t1 = await secretSandbox.cloudOcrRequest('QUJD');
+    assert(t1.includes('午餐'));
+    secretSandbox.state.meta.cloudOcr.provider = 'tencent';
+    const t2 = await secretSandbox.cloudOcrRequest('QUJD');
+    assert(t2.includes('午餐'));
+    secretSandbox.state.meta.cloudOcr.provider = 'custom';
+    secretSandbox.state.meta.cloudOcr.customUrl = 'https://ocr.example.com/ocr';
+    const t3 = await secretSandbox.cloudOcrRequest('QUJD');
+    assert(t3.includes('午餐'));
+    const callsJson = JSON.stringify(ocrCalls);
+    ['BAIDU', 'TENCENT', 'CUSTOM-TOKEN', 'Authorization', 'Bearer', 'client_secret', 'SecretKey']
+      .forEach(function(v){ assert(!callsJson.includes(v), 'JS cloud payload must not contain: ' + v); });
+    assert.strictEqual(ocrCalls[0].kind, 'baidu');
+    assert.strictEqual(ocrCalls[1].kind, 'tencent');
+    assert.strictEqual(ocrCalls[2].kind, 'custom');
+
+    // 独立 HTML 版降级：无桥禁用云 OCR，不走 fetch，旧明文保留并提示
+    secretSandbox.LizhiNative = undefined;
+    store.set('lizi_ledger_corrupt_2', JSON.stringify({ meta: { cloudOcr: { baiduSecretKey: 'STANDALONE-SECRET' }, api: { token: 'y'.repeat(64) } } }));
+    secretSandbox.migrateLegacySecretsToNative();
+    assert(!String(store.get('lizi_ledger_corrupt_2')).includes('STANDALONE-SECRET'), 'standalone quarantine copy must be scrubbed');
+    assert(!String(store.get('lizi_ledger_corrupt_2')).includes('y'.repeat(64)), 'standalone quarantine copy must not retain api token');
+    secretSandbox.state.meta.cloudOcr.provider = 'baidu';
+    secretSandbox.state.meta.cloudOcr.baiduApiKey = 'LEGACY-PLAIN';
+    assert.strictEqual(secretSandbox.cloudSecureAvailable(), false);
+    assert.strictEqual(secretSandbox.cloudCfgReady(), false);
+    assert(/Android App/.test(secretSandbox.cloudCfgMissingHint()));
+    await assert.rejects(secretSandbox.cloudOcrRequest('QUJD'), /Android App/);
+    const standaloneCard = secretSandbox.cloudCardHTML();
+    assert(standaloneCard.includes('独立 HTML 版不支持云端 OCR'));
+    assert(!standaloneCard.includes('LEGACY-PLAIN'), 'standalone settings must not refill plaintext either');
+    assert(standaloneCard.includes('data-action="cloud-clear-legacy"'), 'legacy plaintext must have explicit clear entry');
+    console.log('HTML cloud secret keystore checks passed');
+  })();
+})().then(function(){
+  // 桥防线与原生注入静态断言
+  const java = require('fs').readFileSync(require('path').join(__dirname, '..', 'app/src/main/java/com/lizi/ledger/MainActivity.java'), 'utf8');
+  ['saveNamedSecret', 'hasNamedSecret', 'clearNamedSecret', 'regenerateLocalApiToken',
+   'baiduOcrRequestAsync', 'tencentOcrRequestAsync', 'customOcrRequestAsync',
+   'MAX_CLOUD_REQUEST_BODY_CHARS', 'MAX_EXPORT_CONTENT_CHARS', 'allowBridgeCall',
+   'safeExportMime', 'MIN_LOCAL_API_TOKEN_CHARS = 32', 'token_too_short']
+    .forEach(function(v){ assert(java.includes(v), 'MainActivity missing bridge guardrail: ' + v); });
+  assert(!/public String (get|read)NamedSecret/.test(java), 'bridge must not expose secret readback');
+  assert(html.includes("clearNamedSecret('local_api_token')"), 'clear-data must clear native token');
+  assert(!html.includes('client_secret='), 'JS must not assemble baidu secret into URL');
+  assert(!html.includes('cloudTencentHeaders'), 'JS TC3 signing with plaintext secret must be removed');
+  assert(!html.includes("headers['Authorization'] = 'Bearer ' + key"), 'JS must not assemble custom OCR Authorization');
+  console.log('HTML bridge guardrail checks passed');
+}).catch(function(e){ console.error(e && (e.stack || e.message || e)); process.exit(1); });
