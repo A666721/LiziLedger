@@ -342,6 +342,10 @@ class RepositoryIntegrityTests(unittest.TestCase):
         ]:
             self.assertIn(item, java, f"Missing AI key secure storage guardrail: {item}")
         self.assertIn("validatesAiApiKeyInput", (ROOT / "app/src/test/java/com/lizi/ledger/MainActivityHelpersTest.java").read_text(encoding="utf-8"))
+        # AndroidKeyStore 启用 randomizedEncryptionRequired 时只能由 Keystore 生成 IV，调用方自带 IV 会抛 InvalidAlgorithmParameterException
+        self.assertIn("cipher.init(Cipher.ENCRYPT_MODE, secretKey);", java)
+        self.assertIn("byte[] iv = cipher.getIV();", java)
+        self.assertNotIn("cipher.init(Cipher.ENCRYPT_MODE, secretKey, new GCMParameterSpec", java)
 
     def test_repository_does_not_contain_local_api_key(self):
         key_file = Path("/home/user/.config/lizi/model-api.key")

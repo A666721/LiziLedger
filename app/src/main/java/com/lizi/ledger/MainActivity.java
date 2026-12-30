@@ -586,10 +586,11 @@ public class MainActivity extends Activity {
         if (!isValidAiApiKey(key)) return false;
         try {
             SecretKey secretKey = getOrCreateAiKeystoreKeyLocked();
-            byte[] iv = new byte[12];
-            new SecureRandom().nextBytes(iv);
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, secretKey, new GCMParameterSpec(128, iv));
+            // AndroidKeyStore 启用 randomizedEncryptionRequired 后，IV 必须由 Keystore 生成，调用方不能自带 IV。
+            cipher.init(Cipher.ENCRYPT_MODE, secretKey);
+            byte[] iv = cipher.getIV();
+            if (iv == null || iv.length != 12) return false;
             byte[] ct = cipher.doFinal(key.getBytes(StandardCharsets.UTF_8));
             byte[] blob = new byte[iv.length + ct.length];
             System.arraycopy(iv, 0, blob, 0, iv.length);
