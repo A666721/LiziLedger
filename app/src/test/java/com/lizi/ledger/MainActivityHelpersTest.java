@@ -27,6 +27,19 @@ public class MainActivityHelpersTest {
         assertEquals("", MainActivity.normalizeHost(longHost.toString()));
     }
 
+    @Test public void hostApprovalIsSeparatedByPurpose() {
+        // 固定 OCR 主机对云端 OCR 免审批，但用作 AI 地址必须单独批准
+        assertTrue(MainActivity.hostAllowed(false, "aip.baidubce.com", ""));
+        assertFalse(MainActivity.hostAllowed(true, "aip.baidubce.com", ""));
+        assertTrue(MainActivity.hostAllowed(true, "aip.baidubce.com", "aip.baidubce.com"));
+        // AI 已批准主机不自动放行云端 OCR，反之亦然
+        assertFalse(MainActivity.hostAllowed(false, "api.deepseek.com", ""));
+        assertTrue(MainActivity.hostAllowed(true, "api.deepseek.com", "api.deepseek.com"));
+        assertFalse(MainActivity.hostAllowed(true, "api.deepseek.com", "other.example.com"));
+        assertFalse(MainActivity.hostAllowed(true, "", "api.deepseek.com"));
+        assertFalse(MainActivity.hostAllowed(false, null, "api.deepseek.com"));
+    }
+
     @Test public void validatesAiApiKeyInput() {
         assertFalse(MainActivity.isValidAiApiKey(null));
         assertFalse(MainActivity.isValidAiApiKey(""));
