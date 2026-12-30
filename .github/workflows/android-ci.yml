@@ -41,6 +41,89 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Verify version monotonicity against release tags
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess, sys
+          from pathlib import Path
+
+
+          def fail(msg):
+              print(f"::error::{msg}")
+              sys.exit(1)
+
+
+          def parse_version(text, where):
+              name = re.search(r'versionName\s+"([^"]+)"', text)
+              code = re.search(r"versionCode\s+(\d+)\b", text)
+              if not name or not code:
+                  fail(f"Cannot parse versionName/versionCode from {where}.")
+              m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", name.group(1))
+              if not m:
+                  fail(f"versionName {name.group(1)!r} in {where} is not a plain X.Y.Z version.")
+              return tuple(int(x) for x in m.groups()), name.group(1), int(code.group(1))
+
+
+          cur, cur_name, cur_code = parse_version(
+              Path("app/build.gradle").read_text(encoding="utf-8"), "app/build.gradle"
+          )
+          event = os.environ.get("GITHUB_EVENT_NAME", "")
+          tags = subprocess.check_output(["git", "tag", "--merged", "HEAD"], text=True).splitlines()
+          release_tags = []
+          for tag in tags:
+              m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", tag.strip())
+              if m:
+                  release_tags.append((tuple(int(x) for x in m.groups()), tag.strip()))
+          if not release_tags:
+              msg = (
+                  "No reachable release tag (vX.Y.Z) found via 'git tag --merged HEAD'; "
+                  "version monotonicity cannot be verified."
+              )
+              if event == "pull_request":
+                  print(f"::warning::{msg} Allowing pull_request run.")
+                  sys.exit(0)
+              fail(msg)
+          tag_version, tag = max(release_tags)
+          print(
+              f"Current version: v{cur_name} (versionCode {cur_code}); "
+              f"latest reachable release tag: {tag}."
+          )
+          if cur < tag_version:
+              fail(
+                  f"Current version v{cur_name} is older than latest reachable release "
+                  f"tag {tag}; bump versionName/versionCode."
+              )
+          if cur == tag_version:
+              head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+              tag_commit = subprocess.check_output(
+                  ["git", "rev-parse", f"{tag}^{{commit}}"], text=True
+              ).strip()
+              if head != tag_commit:
+                  fail(
+                      f"Current version v{cur_name} equals release tag {tag} but HEAD "
+                      f"({head}) is not the tagged commit ({tag_commit}); bump "
+                      "versionName/versionCode for post-release changes."
+                  )
+              print(f"HEAD is the {tag} release commit; version check passed.")
+              sys.exit(0)
+          try:
+              tagged_gradle = subprocess.check_output(
+                  ["git", "show", f"{tag}:app/build.gradle"], text=True
+              )
+          except subprocess.CalledProcessError:
+              fail(f"Cannot read app/build.gradle at release tag {tag}.")
+          _, tagged_name, tagged_code = parse_version(tagged_gradle, f"{tag}:app/build.gradle")
+          if cur_code <= tagged_code:
+              fail(
+                  f"Current version v{cur_name} is newer than {tag} (v{tagged_name}) but "
+                  f"versionCode {cur_code} <= tagged versionCode {tagged_code}; bump versionCode."
+              )
+          print(
+              f"Version monotonicity check passed: v{cur_name} (versionCode {cur_code}) "
+              f"> {tag} (versionCode {tagged_code})."
+          )
+          PY
+
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
