@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
+import unittest.mock
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -17,6 +20,104 @@ ANDROID_HTML = ROOT / "app" / "src" / "main" / "assets" / "index.html"
 MANIFEST = ROOT / "app" / "src" / "main" / "AndroidManifest.xml"
 MAIN_JAVA = ROOT / "app" / "src" / "main" / "java" / "com" / "lizi" / "ledger" / "MainActivity.java"
 ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+# Local API key leak check is opt-in: point this at a key file *outside* the
+# repository. No personal path is hard-coded; unset means the check skips.
+LOCAL_API_KEY_FILE_ENV = "LIZI_LOCAL_API_KEY_FILE"
+SCAN_CHUNK_SIZE = 64 * 1024
+
+
+def _file_contains_bytes(path, needle, chunk_size=SCAN_CHUNK_SIZE):
+    """Streaming substring search; never loads the whole file into memory.
+
+    Keeps a tail of len(needle)-1 bytes between chunks so a match spanning
+    a chunk boundary is still found. This lets the >5MB HTML files be
+    scanned instead of skipped for size.
+    """
+    if not needle:
+        return False
+    overlap = len(needle) - 1
+    tail = b""
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(chunk_size)
+            if not chunk:
+                return False
+            buf = tail + chunk
+            if needle in buf:
+                return True
+            tail = buf[-overlap:] if overlap else b""
+
+
+def _file_contains_pattern(path, pattern, chunk_size=SCAN_CHUNK_SIZE, overlap=1024):
+    """Streaming regex search over raw bytes with a bounded overlap window."""
+    tail = b""
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(chunk_size)
+            if not chunk:
+                return False
+            buf = tail + chunk
+            if pattern.search(buf):
+                return True
+            tail = buf[-overlap:]
+
+
+def _repository_scan_files(root=ROOT):
+    """Every repository file eligible for secret/personal-info scanning.
+
+    Deliberately has no size cutoff: both HTML copies (each >5MB) must be
+    scanned; callers use the streaming helpers above instead of reading
+    whole files.
+    """
+    files = []
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        if any(part in {".git", "build", ".gradle"} for part in path.parts):
+            continue
+        files.append(path)
+    return files
+
+
+def _local_api_key_from_env(environ=None):
+    """Return (key, "") or (None, skip_reason) for the leak check."""
+    environ = os.environ if environ is None else environ
+    raw = (environ.get(LOCAL_API_KEY_FILE_ENV) or "").strip()
+    if not raw:
+        return None, (f"{LOCAL_API_KEY_FILE_ENV} not set; skipping local API "
+                      "key leak check (set it to a local key file path "
+                      "outside the repository to enable)")
+    key_file = Path(raw).expanduser()
+    if not key_file.is_file():
+        return None, (f"{LOCAL_API_KEY_FILE_ENV} points to a missing file; "
+                      "skipping local API key leak check")
+    try:
+        key = key_file.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        return None, (f"{LOCAL_API_KEY_FILE_ENV} file unreadable ({exc}); "
+                      "skipping local API key leak check")
+    if not key:
+        return None, (f"{LOCAL_API_KEY_FILE_ENV} file empty; skipping local "
+                      "API key leak check")
+    return key, ""
+
+
+def _conflict_marker_offenders(path, root=ROOT):
+    """Stream a file line by line looking for merge conflict markers."""
+    marker = re.compile(r"^(<{7}|>{7}|\|{7})( |$)")
+    offenders = []
+    with path.open("rb") as handle:
+        for lineno, raw in enumerate(handle, 1):
+            line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+            # "=======" alone is a conflict separator in code; in Markdown
+            # it can be a legitimate setext heading underline, so skip it.
+            if marker.match(line) or (line == "=======" and path.suffix.lower() != ".md"):
+                try:
+                    rel = path.relative_to(root)
+                except ValueError:
+                    rel = path
+                offenders.append(f"{rel}:{lineno}: {line}")
+    return offenders
 
 
 class RepositoryIntegrityTests(unittest.TestCase):
@@ -32,19 +133,12 @@ class RepositoryIntegrityTests(unittest.TestCase):
         # HTML checks still passed; scan every text source so it cannot recur.
         suffixes = {".java", ".js", ".py", ".html", ".md", ".yml", ".yaml",
                     ".gradle", ".xml", ".json", ".txt", ".properties", ".pro"}
-        marker = re.compile(r"^(<{7}|>{7}|\|{7})( |$)")
         offenders = []
-        for path in ROOT.rglob("*"):
-            if ".git" in path.parts or not path.is_file():
-                continue
+        # Streamed line by line, so both >5MB HTML copies are scanned too.
+        for path in _repository_scan_files():
             if path.suffix.lower() not in suffixes and path.name not in {"gradlew", "gradlew.bat"}:
                 continue
-            text = path.read_text(encoding="utf-8", errors="replace")
-            for lineno, line in enumerate(text.splitlines(), 1):
-                # "=======" alone is a conflict separator in code; in Markdown
-                # it can be a legitimate setext heading underline, so skip it.
-                if marker.match(line) or (line == "=======" and path.suffix.lower() != ".md"):
-                    offenders.append(f"{path.relative_to(ROOT)}:{lineno}: {line}")
+            offenders.extend(_conflict_marker_offenders(path))
         self.assertEqual(offenders, [], "Merge conflict markers left in sources:\n" + "\n".join(offenders))
 
     def test_standard_android_source_layout_is_used(self):
@@ -178,13 +272,15 @@ class RepositoryIntegrityTests(unittest.TestCase):
         self.assertIn("invalid_date", html, "API must reject invalid dates instead of defaulting")
         self.assertIn("apiIsValidMonth", html, "API must validate month arguments")
         self.assertNotIn("借鉴", html, "HTML comments should describe implementation, not research notes")
-        token_fn = re.search(r"function apiNewToken\(\)\s*\{.*?\n\}", html, re.S)
-        self.assertIsNotNone(token_fn, "apiNewToken function is missing")
-        token_body = token_fn.group(0)
-        self.assertIn("getRandomValues", token_body)
-        self.assertIn("new Uint8Array(32)", token_body)
-        self.assertNotIn("Math.random", token_body, "API token generation must never fall back to Math.random")
-        self.assertIn("secure_random_unavailable", html, "API must fail closed when secure random is unavailable")
+        # Token 由原生 SecureRandom 生成并存 Keystore，JS 不生成/不回读明文
+        self.assertNotIn("function apiNewToken", html, "JS must not generate API token")
+        self.assertIn("regenerateLocalApiToken", html)
+        self.assertIn("startLocalApi(c.port, '')", html, "JS must start API without passing token plaintext")
+        self.assertIn("token_unavailable", html, "API must fail closed when native token is unavailable")
+        main_java = MAIN_JAVA.read_text(encoding="utf-8")
+        self.assertIn("new SecureRandom().nextBytes(bytes)", main_java)
+        self.assertIn("MIN_LOCAL_API_TOKEN_CHARS = 32", main_java)
+        self.assertIn("token.length() < 32", api, "LocalApiServer must enforce >=32 token")
 
     def test_fx_sync_uses_fixed_allowlisted_endpoints_and_keeps_manual_rates(self):
         source = MAIN_JAVA.read_text(encoding="utf-8")
@@ -402,24 +498,104 @@ class RepositoryIntegrityTests(unittest.TestCase):
         self.assertNotIn("cipher.init(Cipher.ENCRYPT_MODE, secretKey, new GCMParameterSpec", java)
 
     def test_repository_does_not_contain_local_api_key(self):
-        key_file = Path("/home/user/.config/lizi/model-api.key")
-        if not key_file.is_file():
-            self.skipTest("local test key file not present")
-        key = key_file.read_text(encoding="utf-8").strip()
-        if not key:
-            self.skipTest("local test key file empty")
-        for path in ROOT.rglob("*"):
-            if not path.is_file():
-                continue
-            if any(part in {".git", "build", ".gradle"} for part in path.parts):
-                continue
-            if path.stat().st_size > 5 * 1024 * 1024:
-                continue
+        key, reason = _local_api_key_from_env()
+        if key is None:
+            self.skipTest(reason)
+        needle = key.encode("utf-8")
+        # No size cutoff: chunked streaming covers both >5MB HTML copies.
+        for path in _repository_scan_files():
             try:
-                text = path.read_text(encoding="utf-8", errors="ignore")
+                found = _file_contains_bytes(path, needle)
             except OSError:
                 continue
-            self.assertNotIn(key, text, f"User API key leaked into {path.relative_to(ROOT)}")
+            self.assertFalse(found, f"User API key leaked into {path.relative_to(ROOT)}")
+
+    def test_local_api_key_env_var_controls_leak_check(self):
+        key, reason = _local_api_key_from_env({})
+        self.assertIsNone(key)
+        self.assertIn(LOCAL_API_KEY_FILE_ENV, reason)
+        self.assertIn("not set", reason)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = str(Path(tmp) / "missing.key")
+            key, reason = _local_api_key_from_env({LOCAL_API_KEY_FILE_ENV: missing})
+            self.assertIsNone(key)
+            self.assertIn("missing", reason)
+
+            key_file = Path(tmp) / "local.key"
+            key_file.write_text("  \n", encoding="utf-8")
+            key, reason = _local_api_key_from_env({LOCAL_API_KEY_FILE_ENV: str(key_file)})
+            self.assertIsNone(key)
+            self.assertIn("empty", reason)
+
+            key_file.write_text("  test-local-key-value\n", encoding="utf-8")
+            key, reason = _local_api_key_from_env({LOCAL_API_KEY_FILE_ENV: str(key_file)})
+            self.assertEqual(key, "test-local-key-value")
+            self.assertEqual(reason, "")
+            with unittest.mock.patch.dict(os.environ, {LOCAL_API_KEY_FILE_ENV: str(key_file)}):
+                self.assertEqual(_local_api_key_from_env()[0], "test-local-key-value")
+
+    def test_streaming_scan_covers_large_html_and_chunk_boundaries(self):
+        scan_files = set(_repository_scan_files())
+        # Both HTML copies exceed the old 5MB skip threshold and must be in
+        # the secret/conflict-marker scan set.
+        for html in (CANONICAL_HTML, ANDROID_HTML):
+            self.assertIn(html, scan_files)
+            self.assertGreater(html.stat().st_size, 5 * 1024 * 1024)
+
+        needle = b"streaming-scan-needle"
+        with tempfile.TemporaryDirectory() as tmp:
+            large = Path(tmp) / "large.html"
+            with large.open("wb") as handle:
+                handle.write(b"x" * (5 * 1024 * 1024 + 12345))
+                handle.write(needle)
+            self.assertTrue(_file_contains_bytes(large, needle))
+            self.assertFalse(_file_contains_bytes(large, b"absent-needle"))
+
+            # Needle straddling a chunk boundary must still be found.
+            boundary = Path(tmp) / "boundary.bin"
+            boundary.write_bytes(b"a" * 6 + needle + b"b" * 6)
+            self.assertTrue(_file_contains_bytes(boundary, needle, chunk_size=8))
+
+            # Conflict markers are found by streaming even past 5MB, and a
+            # Markdown setext underline is not flagged.
+            marked = Path(tmp) / "marked.html"
+            with marked.open("wb") as handle:
+                handle.write(b"y\n" * (3 * 1024 * 1024))
+                handle.write(b"<<<<<<< HEAD\n")
+            offenders = _conflict_marker_offenders(marked, root=Path(tmp))
+            self.assertEqual(len(offenders), 1)
+            self.assertIn("<<<<<<< HEAD", offenders[0])
+            notes = Path(tmp) / "notes.md"
+            notes.write_text("Title\n=======\n", encoding="utf-8")
+            self.assertEqual(_conflict_marker_offenders(notes, root=Path(tmp)), [])
+
+    def test_no_personal_info_in_repository_files(self):
+        # Windows user/absolute paths, local key-file paths and device
+        # models must not re-enter audit records or scripts. This file is
+        # excluded because it contains the patterns themselves; the HTML
+        # copies are included via the streaming pattern scan.
+        patterns = [
+            re.compile(rb"[A-Za-z]:\\Users\\"),
+            re.compile(rb"[A-Za-z]:\\(?:LiziLedger|android-build|Python312|gradle-home)\b"),
+            re.compile(rb"/home/[^/\s'\"]+/\.config/lizi/"),
+            re.compile(rb"model-api\.key"),
+            re.compile(rb"REDMI\s+K80"),
+            re.compile(rb"Xiaomi\s+Pad"),
+        ]
+        self_path = Path(__file__).resolve()
+        offenders = []
+        for path in _repository_scan_files():
+            if path.resolve() == self_path or path.suffix.lower() in {".png", ".jar"}:
+                continue
+            for pattern in patterns:
+                try:
+                    found = _file_contains_pattern(path, pattern)
+                except OSError:
+                    continue
+                if found:
+                    offenders.append(f"{path.relative_to(ROOT)}: {pattern.pattern!r}")
+        self.assertEqual(offenders, [], "Personal info left in repository:\n" + "\n".join(offenders))
 
 
     def test_audit_hardening_guardrails_are_present(self):

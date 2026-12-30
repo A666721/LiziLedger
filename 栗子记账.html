@@ -2,7 +2,8 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="object-src 'none'; base-uri 'none'; form-action 'none'">
+<!-- CSP: default-src 'none' 兜底拒绝未列出来源; script 仅内嵌脚本(unsafe-inline)+OCR WASM(wasm-unsafe-eval)+页面自建 blob Worker 脚本; style 仅内嵌样式/行内 style; img 仅 OCR 预览 blob 与分类头像 data SVG; worker 仅内嵌库的 blob Worker(Tesseract/PDF.js); connect 仅独立 HTML 版云 OCR/WebDAV 的 https 直连(用户自填地址,无法枚举)与页面自建 blob/data,App 内走原生桥不经页面网络; font/frame/object/manifest/base/form 一律拒绝(系统字体、无 iframe/插件/表单提交) -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline'; img-src blob: data:; font-src 'none'; connect-src https: blob: data:; worker-src blob:; frame-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#F5F6F8">
 <script>
@@ -1979,7 +1980,7 @@ else if (typeof exports === 'object')
 (function(){
 'use strict';
 
-const APP_VERSION = '1.12.1';
+const APP_VERSION = '1.12.2';
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 const IMPORT_LIMITS = Object.freeze({
   MAX_IMPORT_FILE_BYTES: 20 * 1024 * 1024,
@@ -2372,6 +2373,106 @@ function guessCategory(text, type){
 const STORE_KEY = 'lizi_ledger_v1';
 const CORRUPT_STORE_PREFIX = 'lizi_ledger_corrupt_';
 let corruptStateNotice = null;
+/* 本地 API 服务是全局单例,配置也必须全局单例:独立 localStorage key 只存
+   enabled/port,不进账本 meta、不进备份导出、不随切/删/新建账本变化。
+   Token 只存 Android Keystore(原生命名密钥 local_api_token),全局 key
+   不存明文;旧版 meta.api / 旧全局 key 中的 Token 在迁移时写入 Keystore。
+   仅当原生桥不可用(独立 HTML 版)或 Keystore 保存失败时,旧 Token 才以
+   pending 形式暂留全局 key 待下次启动重试迁移,不静默丢弃(与云密钥一致)。 */
+const GLOBAL_API_CFG_KEY = 'lizi_local_api_v1';
+let globalApiCfgCache = null;
+let globalApiCfgDirty = false;
+let apiCfgMigratedLegacy = false;
+let legacyApiTokenPending = '';
+function sanitizeApiCfgValue(src){
+  const c = (src && typeof src === 'object' && !Array.isArray(src)) ? src : {};
+  const port = Number(c.port);
+  return {
+    enabled: c.enabled === true,
+    port: (Number.isInteger(port) && port >= 1024 && port <= 65535) ? port : 18765
+  };
+}
+function legacyApiTokenValue(v){
+  return (typeof v === 'string') ? v.replace(/[\s\u0000-\u001F\u007F]/g, '').slice(0, 256) : '';
+}
+function readGlobalApiCfgRaw(){
+  try {
+    const raw = localStorage.getItem(GLOBAL_API_CFG_KEY);
+    if (!raw) return null;
+    const d = JSON.parse(raw);
+    if (!d || typeof d !== 'object' || Array.isArray(d)) return null;
+    return { cfg: sanitizeApiCfgValue(d), token: legacyApiTokenValue(d.token) };
+  } catch (e) { return null; }
+}
+function readGlobalApiCfg(){
+  const r = readGlobalApiCfgRaw();
+  return r ? r.cfg : null;
+}
+function persistGlobalApiCfg(){
+  if (!globalApiCfgCache) return true;
+  try {
+    const out = sanitizeApiCfgValue(globalApiCfgCache);
+    if (legacyApiTokenPending) out.token = legacyApiTokenPending;
+    localStorage.setItem(GLOBAL_API_CFG_KEY, JSON.stringify(out));
+    globalApiCfgDirty = false;
+    return true;
+  } catch (e) { globalApiCfgDirty = true; return false; }
+}
+function clearGlobalApiCfg(){
+  globalApiCfgCache = { enabled: false, port: 18765 };
+  legacyApiTokenPending = '';
+  try { localStorage.removeItem(GLOBAL_API_CFG_KEY); globalApiCfgDirty = false; return true; }
+  catch (e) { globalApiCfgDirty = true; return false; }
+}
+function globalApiCfg(){
+  if (!globalApiCfgCache) globalApiCfgCache = readGlobalApiCfg() || { enabled: false, port: 18765 };
+  return globalApiCfgCache;
+}
+/* 旧 Token 迁 Keystore:原生已有 Token 时以原生为准;过短(<32)不迁移,
+   开启服务时原生重新生成。返回 false 表示桥不可用/保存失败,调用方保留
+   pending 明文待重试。nativeSecretBridge 为函数声明,此处可直接调用。 */
+function migrateLegacyApiTokenToNative(token){
+  const t = legacyApiTokenValue(token);
+  if (!t || t.length < 32) return true;
+  const n = nativeSecretBridge();
+  if (!n) return false;
+  try { if (n.hasNamedSecret('local_api_token')) return true; } catch (e) {}
+  try { return !!n.saveNamedSecret('local_api_token', t); } catch (e) { return false; }
+}
+/* 旧版按账本 meta.api 迁移:已启用者优先(当前账本已启用 > 任一已启用),
+   否则保留带 Token 的配置(当前账本 > 任一),再否则当前账本配置。
+   全局 key 已存在时以全局为准,旧账本配置一律丢弃(normalizeMetaObject 删除)。
+   选中的旧 Token 直接进 Keystore,不写全局 key;迁移失败才 pending 暂留。
+   迁移写入失败时保留内存缓存并标 dirty,由后续 save() 重试。 */
+function migrateLegacyApiCfg(candidates, activeId){
+  const existing = readGlobalApiCfgRaw();
+  if (existing) {
+    globalApiCfgCache = existing.cfg;
+    if (existing.token) {
+      if (migrateLegacyApiTokenToNative(existing.token)) {
+        legacyApiTokenPending = '';
+        persistGlobalApiCfg(); // 重写全局 key,去掉旧明文 Token
+      } else {
+        legacyApiTokenPending = existing.token;
+      }
+    }
+    return globalApiCfgCache;
+  }
+  const list = (candidates || []).filter(function(x){ return x && x.cfg && typeof x.cfg === 'object' && !Array.isArray(x.cfg); })
+    .map(function(x){ return { id: x.id, cfg: sanitizeApiCfgValue(x.cfg), token: legacyApiTokenValue(x.cfg.token) }; });
+  if (!list.length) { globalApiCfgCache = { enabled: false, port: 18765 }; return globalApiCfgCache; }
+  const active = list.find(function(x){ return x.id === activeId; }) || null;
+  const pick = (active && active.cfg.enabled) ? active
+    : (list.find(function(x){ return x.cfg.enabled; })
+    || (active && active.token ? active : null)
+    || list.find(function(x){ return x.token; })
+    || active || list[0]);
+  globalApiCfgCache = pick.cfg;
+  apiCfgMigratedLegacy = true;
+  legacyApiTokenPending = migrateLegacyApiTokenToNative(pick.token) ? '' : pick.token;
+  persistGlobalApiCfg();
+  return globalApiCfgCache;
+}
 function mergeDeletedLedgerLists(lists){
   const out = [], seen = {};
   (lists || []).forEach(function(list){
@@ -2555,6 +2656,54 @@ const LEDGER_TEMPLATES = [
     { id:'cpl_trip', name:'共同旅行', icon:'✈️', color:'#4C9AFF' }
   ], income:[] } }
 ];
+/* 本地状态完整清洗:复用导入清洗(sanitizeImportedRecord 等),但本地数据更严格——
+   type 必须为枚举(导入会把非法 type 归为 expense,本地直接丢弃防存储型 XSS)、
+   金额必须为整数分且在 1..MAX_CENTS、日期必须为真实 YYYY-MM-DD、id 必须合法且
+   账本内唯一。非法条目丢弃计数并隔离原始数据,不静默丢整库;合法旧数据字段
+   (空 time、无 createdAt、_timeAuto、source=api 等)尽量原样保留。 */
+function sanitizeLocalRecord(raw, seenIds){
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (raw.type !== 'expense' && raw.type !== 'income' && raw.type !== 'transfer') return null;
+  if (typeof raw.amount !== 'number' || !Number.isInteger(raw.amount) || raw.amount <= 0 || raw.amount > MAX_CENTS) return null;
+  if (!isValidImportDate(raw.date)) return null;
+  const id = normImportId(raw.id);
+  if (!id || seenIds[id]) return null;
+  const rec = sanitizeImportedRecord(raw);
+  if (!rec) return null;
+  rec.id = id;
+  seenIds[id] = 1;
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(raw.time || ''))) rec.time = '';
+  if (!validRecordTs(raw.createdAt)) rec.createdAt = 0;
+  if (!validRecordTs(raw.updatedAt)) rec.updatedAt = rec.createdAt;
+  if (raw._timeAuto === true) rec._timeAuto = true;
+  return rec;
+}
+function sanitizeLocalRecords(list, stats){
+  const out = [], seenIds = {};
+  if (!Array.isArray(list)) { if (list !== undefined && list !== null) stats.repaired++; return out; }
+  for (let i = 0; i < list.length; i++) {
+    if (out.length >= 50000) { stats.dropped += list.length - i; break; }
+    const rec = sanitizeLocalRecord(list[i], seenIds);
+    if (rec) out.push(rec); else stats.dropped++;
+  }
+  return out;
+}
+function sanitizeLocalLedger(x, idx, seenIds, stats){
+  if (!x || typeof x !== 'object' || Array.isArray(x)) { stats.dropped++; return null; }
+  let id = normImportId(x.id);
+  if (!id || seenIds[id]) {
+    id = 'l_local_' + idx + '_' + Date.now().toString(36);
+    while (seenIds[id]) id += 'x';
+    stats.repaired++;
+  }
+  seenIds[id] = 1;
+  const budget = sanitizeCentsValue(x.budget, 0);
+  if (budget === null && x.budget !== undefined && x.budget !== null && x.budget !== '') stats.repaired++;
+  const meta = (x.meta && typeof x.meta === 'object' && !Array.isArray(x.meta)) ? x.meta : {};
+  return newLedgerObject(id, cleanImportText(x.name, 12, true) || '未命名账本',
+    cleanImportText(x.icon, 4, true) || '📒', cleanImportText(x.template, 20, true) || 'daily',
+    sanitizeLocalRecords(x.records, stats), budget || 0, meta);
+}
 function loadState(){
   let raw = null;
   let readFailed = false;
@@ -2565,19 +2714,21 @@ function loadState(){
       const d = JSON.parse(raw);
       if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('本地状态结构不正确');
       if (Array.isArray(d.ledgers) && d.ledgers.length) {
-        let dropped = 0;
-        const ledgers = d.ledgers.map(function(x, idx){
-          if (!x || typeof x !== 'object') { dropped++; return null; }
-          const id = String(x.id || ('l_' + idx + '_' + Date.now().toString(36)));
-          const rawRecs = Array.isArray(x.records) ? x.records : [];
-          const recs = rawRecs.filter(function(r){ return r && r.id && typeof r.amount === 'number' && r.date; });
-          dropped += rawRecs.length - recs.length;
-          return newLedgerObject(id, x.name || '未命名账本', x.icon || '📒', x.template || 'daily', recs, typeof x.budget === 'number' ? x.budget : 0, x.meta || {});
+        const stats = { dropped: 0, repaired: 0 };
+        const candidates = d.ledgers.map(function(x){
+          return { id: (x && normImportId(x.id)) || '', cfg: x && x.meta && x.meta.api };
+        });
+        if (d.meta && d.meta.api) candidates.push({ id: normImportId(d.activeLedgerId) || '', cfg: d.meta.api });
+        migrateLegacyApiCfg(candidates, normImportId(d.activeLedgerId) || '');
+        if (d.ledgers.length > 50) stats.dropped += d.ledgers.length - 50;
+        const seenIds = {};
+        const ledgers = d.ledgers.slice(0, 50).map(function(x, idx){
+          return sanitizeLocalLedger(x, idx, seenIds, stats);
         }).filter(Boolean);
         if (!ledgers.length) throw new Error('本地状态结构不正确');
-        if (dropped > 0) {
+        if (stats.dropped > 0 || stats.repaired > 0) {
           const qkey = quarantineCorruptState(raw);
-          corruptStateNotice = { key: qkey, quarantined: !!qkey, partial: true, dropped: dropped };
+          corruptStateNotice = { key: qkey, quarantined: !!qkey, partial: true, dropped: stats.dropped, repaired: stats.repaired };
         }
         const active = ledgers.find(function(l){ return l.id === d.activeLedgerId; }) || ledgers[0];
         return { records: active.records, budget: active.budget, meta: active.meta, ledgers: ledgers, activeLedgerId: active.id, deletedLedgers: collectTopLevelDeletedLedgers(d, ledgers) };
@@ -2585,22 +2736,25 @@ function loadState(){
       if (!Array.isArray(d.records) && !(d.meta && typeof d.meta === 'object' && !Array.isArray(d.meta))) {
         throw new Error('本地状态结构不正确');
       }
+      migrateLegacyApiCfg([{ id: 'l_daily', cfg: d.meta && d.meta.api }], 'l_daily');
+      const stats = { dropped: 0, repaired: 0 };
       const meta = normalizeMetaObject((d && d.meta && typeof d.meta === 'object') ? d.meta : {});
-      const rawRecs = (d && Array.isArray(d.records)) ? d.records : [];
-      const recs = rawRecs.filter(function(r){ return r && r.id && typeof r.amount === 'number' && r.date; });
-      const dropped = rawRecs.length - recs.length;
-      if (dropped > 0) {
+      const recs = sanitizeLocalRecords(d.records, stats);
+      if (stats.dropped > 0 || stats.repaired > 0) {
         const qkey = quarantineCorruptState(raw);
-        corruptStateNotice = { key: qkey, quarantined: !!qkey, partial: true, dropped: dropped };
+        corruptStateNotice = { key: qkey, quarantined: !!qkey, partial: true, dropped: stats.dropped, repaired: stats.repaired };
       }
-      const budget = (d && typeof d.budget === 'number') ? d.budget : 0;
+      const budget = sanitizeCentsValue(d.budget, 0) || 0;
       const ledger = newLedgerObject('l_daily', '日常账本', '🏠', 'daily', recs, budget, meta);
       return { records: ledger.records, budget: ledger.budget, meta: ledger.meta, ledgers: [ledger], activeLedgerId: ledger.id, deletedLedgers: collectTopLevelDeletedLedgers(d, [ledger]) };
     } catch (e) {
       console.warn('load state failed', e);
       const key = quarantineCorruptState(raw);
       corruptStateNotice = { key: key, quarantined: !!key };
+      migrateLegacyApiCfg([], '');
     }
+  } else {
+    migrateLegacyApiCfg([], '');
   }
   const meta = normalizeMetaObject({});
   const ledger = newLedgerObject('l_daily', '日常账本', '🏠', 'daily', [], 0, meta);
@@ -2625,6 +2779,7 @@ function save(opts){
     if (!opts || !opts.silent) toast('保存失败：设备存储空间不足，本次修改尚未保存', 4200);
     return false;
   }
+  if (globalApiCfgDirty) persistGlobalApiCfg();
   try { scheduleBudgetCheck(); } catch (e) { console.warn(e); }
   return true;
 }
@@ -3839,7 +3994,7 @@ function renderMe(){
         '<li><b>🔄 银行卡互转</b>：记一笔顶部切到「转账」，选转出卡和转入卡即可。<b>互转只记 1 条中性记录，不计入支出、收入、分类和支付方式占比</b>。导入银行流水时，两张卡同日同金额的一正一负会自动识别成 1 条互转；已经手动记过互转的，流水里对应的两侧也会自动跳过，不会重复记账。</li>' +
         '<li><b>🏷️ 自定义分类</b>：分类网格最后的「＋ 添加分类」可以自己加分类（最多 8 个字）；输入名称会自动匹配图标（如“洗浴”→🛁），没有对应图标时自动生成专属彩色头像，也可以手动点选图标；长按任意分类可以删除，点「＋ 添加分类」可恢复已删除的分类。</li>' +
         '<li><b>📷 图片识别记账</b>：支持微信 / 支付宝账单详情截图、银行扣款短信、小票照片，会自动提取<b>金额、日期时间、商户、支付方式和银行卡尾号</b>，核对后一键入账。</li>' +
-        '<li><b>☁️ 云端 OCR 兜底（可选）</b>：默认完全离线。可在「设置 → 云端 OCR」选择百度 OCR、腾讯云 OCR 或自定义接口并填凭据；开启后仅当本地没认出金额、置信度偏低或失败时，自动把<b>当前这张截图</b>发给所选服务重试；也可在识别结果页手动点「云端重识别」。密钥只存本机、不会写进备份。</li>' +
+        '<li><b>☁️ 云端 OCR 兜底（可选）</b>：默认完全离线。可在「设置 → 云端 OCR」选择百度 OCR、腾讯云 OCR 或自定义接口并填凭据；开启后仅当本地没认出金额、置信度偏低或失败时，自动把<b>当前这张截图</b>发给所选服务重试；也可在识别结果页手动点「云端重识别」。密钥存入 Android 原生 Keystore 加密保存、不会写进备份；独立 HTML 版不支持云端 OCR。</li>' +
         '<li><b>🤖 AI 视觉识别（可选）</b>：独立于本地 OCR 和云端 OCR。在「设置 → AI 视觉识别」填写 OpenAI 兼容接口的 API Base URL、API Key 和 Model；API Key 使用 Android 原生 Keystore 加密保存，不写入账本与备份。识别不准确时在结果页手动点「<b>AI 重新识别</b>」，AI 结果会先与原结果逐项对比，确认后才替换，不会自动入账。</li>' +
         '<li><b>📊 导入账单文件</b>：支持微信 / 支付宝导出的账单表格、自己整理的 .xlsx / .csv，以及<b>银行导出的 PDF 流水</b>（邮储银行、工商银行等文字版明细；<b>有打开密码的 PDF 可直接输入密码解锁</b>，密码只在本机用于解锁、不会保存）。导入前会先预览，重复记录自动跳过或提示；银行流水会按「银行卡 · 银行名储蓄卡(尾号)」入账；跨卡互转自动合并。</li>' +
         '<li><b>🔍 重复账单识别</b>：同一笔消费既用图片识别过、又在 Excel 里出现，或者手动记过，日期/金额相同且时间、商户、支付方式或银行卡尾号对得上时，会标成<b>疑似重复</b>：Excel 导入默认跳过并可选择仍然导入；识图保存前也会提醒；在「设置 → 检查重复账单」可以一键去重。</li>' +
@@ -4405,18 +4560,9 @@ function deleteRecord(id){
 /* ================================================================
    图片 OCR 识别
    ================================================================ */
-const TESS_VER = '5.1.1';
+/* OCR 引擎(Tesseract.js 5.1.1)/语言包/PDF.js 均已内嵌本文件,不再从 CDN 回退加载远程脚本 */
 const OCR = { workerPromise: null, stage: 'pick', objectUrl: null, canvas: null, draft: null, status: '', progress: 0, indeterminate: true, error: '', onProgress: null, source: '', cloudNote: '', lastText: '', cloudBusy: false, aiBusy: false, aiPending: null, baiduToken: '', baiduTokenKey: '', baiduTokenExp: 0, batch: null, runId: 0 };
 
-function loadScript(src){
-  return new Promise((resolve, reject) => {
-    const s = document.createElement('script');
-    s.src = src; s.async = true;
-    s.onload = () => resolve();
-    s.onerror = () => reject(new Error('脚本加载失败'));
-    document.head.appendChild(s);
-  });
-}
 const ocrSlots = [];
 let ocrSlotWaiters = [];
 let ocrConcurrencyCache = 0;
@@ -4486,16 +4632,7 @@ function createOfflineOcrWorker(slotIdx){
 }
 async function ensureTesseract(){
   if (window.Tesseract) return;
-  const urls = [
-    'https://fastly.jsdelivr.net/npm/tesseract.js@' + TESS_VER + '/dist/tesseract.min.js',
-    'https://cdnjs.cloudflare.com/ajax/libs/tesseract.js/' + TESS_VER + '/tesseract.min.js',
-    'https://unpkg.com/tesseract.js@' + TESS_VER + '/dist/tesseract.min.js'
-  ];
-  let lastErr = null;
-  for (const u of urls) {
-    try { await loadScript(u); if (window.Tesseract) return; } catch (e) { lastErr = e; }
-  }
-  throw lastErr || new Error('OCR 引擎加载失败');
+  throw new Error('内置 OCR 引擎没有加载成功，请安装最新版 App 后再试');
 }
 function ocrStatusText(m){
   const s = String((m && m.status) || '').toLowerCase();
@@ -4506,55 +4643,25 @@ function ocrStatusText(m){
   if (s.indexOf('recognizing text') !== -1) return '正在识别文字… ' + Math.round((m.progress || 0) * 100) + '%';
   return '处理中…';
 }
-const OCR_HOSTS = [
-  'https://fastly.jsdelivr.net/npm',
-  'https://cdn.jsdelivr.net/npm',
-  'https://unpkg.com'
-];
-function createWorkerOnHost(host, slotIdx){
-  return window.Tesseract.createWorker('chi_sim', 1, {
-    workerPath: host + '/tesseract.js@' + TESS_VER + '/dist/worker.min.js',
-    corePath: host + '/tesseract.js-core@5.1.0',
-    langPath: host + '/@tesseract.js-data/chi_sim@1.0.0/4.0.0_best_int',
-    logger: ocrSlotLogger(slotIdx || 0),
-    errorHandler: e => console.warn('[ocr]', e)
-  });
-}
 async function initOcrWorkerForSlot(slot){
   await ensureTesseract();
-  // 优先使用打包在 App 里的离线 OCR：不需要下载引擎 / 语言包，断网也能识别
-  if (getOfflineOcrWorkerUrl()) {
-    let timer = null;
-    try {
-      const w = await Promise.race([
-        createOfflineOcrWorker(slot.idx),
-        new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('离线识别引擎初始化超时')), 60000); })
-      ]);
-      if (timer) clearTimeout(timer);
-      return w;
-    } catch (e) {
-      if (timer) clearTimeout(timer);
-      throw new Error('离线识别引擎初始化失败：' + ((e && e.message) || e));
-    }
+  // 只使用打包在 App 里的离线 OCR：不需要下载引擎 / 语言包，断网也能识别；
+  // 内嵌资源缺失时明确报错,不回退远程 CDN 脚本
+  if (!getOfflineOcrWorkerUrl()) {
+    throw new Error('内置离线识别资源缺失，请安装最新版 App 后再试');
   }
-  let lastErr = null;
-  for (let i = 0; i < OCR_HOSTS.length; i++) {
-    let timer = null;
-    try {
-      // 内联资源缺失时的兜底：依次尝试 CDN
-      const w = await Promise.race([
-        createWorkerOnHost(OCR_HOSTS[i], slot.idx),
-        new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('识别数据加载超时')), 75000); })
-      ]);
-      clearTimeout(timer);
-      return w;
-    } catch (e) {
-      if (timer) clearTimeout(timer);
-      console.warn('[ocr] host failed:', OCR_HOSTS[i], e);
-      lastErr = e;
-    }
+  let timer = null;
+  try {
+    const w = await Promise.race([
+      createOfflineOcrWorker(slot.idx),
+      new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('离线识别引擎初始化超时')), 60000); })
+    ]);
+    if (timer) clearTimeout(timer);
+    return w;
+  } catch (e) {
+    if (timer) clearTimeout(timer);
+    throw new Error('离线识别引擎初始化失败：' + ((e && e.message) || e));
   }
-  throw lastErr || new Error('识别数据加载失败');
 }
 async function getOcrWorkerForSlot(slot){
   if (slot.workerPromise) return slot.workerPromise;
@@ -4586,17 +4693,168 @@ function getCloudCfg(){
   if (!own(CLOUD_PROVIDERS, c.provider)) c.provider = 'baidu';
   return c;
 }
+/* 云端 OCR 密钥与本地 API Token 只存 Android Keystore（原生命名密钥），
+   JS 只见 has/save/clear，永不回读明文；state.meta.cloudOcr 中的密钥
+   字段仅作旧版明文迁移来源与独立 HTML 版遗留保留，App 内迁移后清空。
+   独立 HTML 版（无原生桥）与 AI Key 一致降级：云端 OCR 直接禁用，
+   不用浏览器 fetch 发送密钥；旧明文保留并提示清除，不静默丢弃。 */
+const CLOUD_SECRET_FIELDS = {
+  baiduApiKey: 'baidu_api_key',
+  baiduSecretKey: 'baidu_secret_key',
+  tencentSecretId: 'tencent_secret_id',
+  tencentSecretKey: 'tencent_secret_key',
+  customKey: 'custom_ocr_key'
+};
+const CLOUD_PROVIDER_SECRET_FIELDS = {
+  baidu: ['baiduApiKey', 'baiduSecretKey'],
+  tencent: ['tencentSecretId', 'tencentSecretKey'],
+  custom: ['customKey']
+};
+function nativeSecretBridge(){
+  try {
+    const n = (typeof window !== 'undefined' && window.LizhiNative) ? window.LizhiNative : null;
+    if (n && typeof n.saveNamedSecret === 'function' &&
+        typeof n.hasNamedSecret === 'function' &&
+        typeof n.clearNamedSecret === 'function') return n;
+  } catch (e) {}
+  return null;
+}
+function cloudSecureAvailable(){
+  const n = nativeSecretBridge();
+  return !!(n && typeof n.baiduOcrRequestAsync === 'function' &&
+    typeof n.tencentOcrRequestAsync === 'function' &&
+    typeof n.customOcrRequestAsync === 'function' &&
+    typeof n.takeCloudResponse === 'function');
+}
+function cloudHasSecret(field){
+  const n = nativeSecretBridge();
+  const name = CLOUD_SECRET_FIELDS[field];
+  if (!n || !name) return false;
+  try { return !!n.hasNamedSecret(name); } catch (e) { return false; }
+}
+function cloudLegacyPlaintextFields(){
+  const found = {};
+  const metas = [];
+  if (state.meta) metas.push(state.meta);
+  (state.ledgers || []).forEach(function(l){ if (l && l.meta && metas.indexOf(l.meta) < 0) metas.push(l.meta); });
+  metas.forEach(function(meta){
+    const c = meta && meta.cloudOcr;
+    if (c && typeof c === 'object') {
+      Object.keys(CLOUD_SECRET_FIELDS).forEach(function(f){
+        if (String(c[f] || '').trim()) found[f] = true;
+      });
+    }
+  });
+  return Object.keys(found);
+}
+function scrubLegacySecretText(text, knownValues){
+  let out = String(text == null ? '' : text);
+  (knownValues || []).forEach(function(v){
+    const val = String(v || '');
+    if (val.length >= 4) out = out.split(val).join('');
+  });
+  out = out.replace(/"(baiduApiKey|baiduSecretKey|tencentSecretId|tencentSecretKey|customKey|token)"\s*:\s*"[^"]*"/g, '"$1":""');
+  return out;
+}
+/* 首次启动迁移：旧 localStorage 明文（各账本 cloudOcr 密钥）写入 Keystore
+   后清空明文并擦除隔离副本中的旧值；API Token 已在 loadState 迁移时进
+   Keystore，此处只重试 pending 与残留 meta.api。原生已有同名密钥时以原生
+   为准。保存失败的字段保留明文待下次启动重试，不静默丢弃。 */
+function scrubQuarantineSecrets(knownValues){
+  listCorruptQuarantineKeys().forEach(function(k){
+    try {
+      const raw = localStorage.getItem(k) || '';
+      const scrubbed = scrubLegacySecretText(raw, knownValues);
+      if (scrubbed !== raw) localStorage.setItem(k, scrubbed);
+    } catch (e) {}
+  });
+}
+function migrateLegacySecretsToNative(){
+  const n = nativeSecretBridge();
+  const stats = { migrated: 0, cleared: 0, failed: 0, droppedShortToken: 0 };
+  if (!n) { scrubQuarantineSecrets([]); return stats; } // 独立版也擦隔离副本明文,state 内遗留保留待手动清除
+  const metas = [];
+  if (state.meta) metas.push(state.meta);
+  (state.ledgers || []).forEach(function(l){ if (l && l.meta && metas.indexOf(l.meta) < 0) metas.push(l.meta); });
+  const knownValues = [];
+  let changed = false;
+  Object.keys(CLOUD_SECRET_FIELDS).forEach(function(field){
+    const holders = metas.filter(function(m){
+      return m.cloudOcr && String(m.cloudOcr[field] || '').trim();
+    });
+    if (!holders.length) return;
+    const value = String(holders[0].cloudOcr[field]).trim();
+    knownValues.push(value);
+    let stored = false;
+    try { stored = !!n.hasNamedSecret(CLOUD_SECRET_FIELDS[field]); } catch (e) {}
+    if (!stored) {
+      try { stored = !!n.saveNamedSecret(CLOUD_SECRET_FIELDS[field], value); } catch (e) { stored = false; }
+      if (stored) stats.migrated++;
+    }
+    if (stored) {
+      holders.forEach(function(m){ m.cloudOcr[field] = ''; });
+      stats.cleared++;
+      changed = true;
+    } else {
+      stats.failed++;
+    }
+  });
+  const tokenHolders = metas.filter(function(m){
+    return m.api && String(m.api.token || '').trim();
+  });
+  if (tokenHolders.length) {
+    const token = String(tokenHolders[0].api.token).trim();
+    knownValues.push(token);
+    let stored = false;
+    try { stored = !!n.hasNamedSecret('local_api_token'); } catch (e) {}
+    if (!stored && token.length >= 32) {
+      try { stored = !!n.saveNamedSecret('local_api_token', token); } catch (e) { stored = false; }
+      if (stored) stats.migrated++;
+    }
+    if (stored || token.length < 32) {
+      // 过短的旧 Token 不迁移（原生下限 32），清空后开启服务时原生重新生成。
+      if (!stored) stats.droppedShortToken++;
+      tokenHolders.forEach(function(m){ m.api.token = ''; });
+      stats.cleared++;
+      changed = true;
+    } else {
+      stats.failed++;
+    }
+  }
+  if (legacyApiTokenPending) {
+    knownValues.push(legacyApiTokenPending);
+    if (migrateLegacyApiTokenToNative(legacyApiTokenPending)) {
+      legacyApiTokenPending = '';
+      persistGlobalApiCfg(); // 去掉全局 key 中的 pending 明文
+      stats.migrated++;
+      changed = true;
+    } else {
+      stats.failed++;
+    }
+  }
+  // 隔离副本无条件脱敏:旧副本可能含迁移前云密钥/Token 明文(字段正则兜底)
+  scrubQuarantineSecrets(knownValues);
+  if (changed) save({ silent: true });
+  if (stats.failed > 0) {
+    setTimeout(function(){
+      toast('部分云端密钥迁移到系统安全存储失败，已保留原配置，下次启动会重试', 5200);
+    }, 1200);
+  }
+  return stats;
+}
 function cloudCfgReady(c){
   c = c || getCloudCfg();
-  if (c.provider === 'baidu') return !!(String(c.baiduApiKey || '').trim() && String(c.baiduSecretKey || '').trim());
-  if (c.provider === 'tencent') return !!(String(c.tencentSecretId || '').trim() && String(c.tencentSecretKey || '').trim());
+  if (!cloudSecureAvailable()) return false;
+  if (c.provider === 'baidu') return cloudHasSecret('baiduApiKey') && cloudHasSecret('baiduSecretKey');
+  if (c.provider === 'tencent') return cloudHasSecret('tencentSecretId') && cloudHasSecret('tencentSecretKey');
   if (c.provider === 'custom') return /^https:\/\//i.test(String(c.customUrl || '').trim());
   return false;
 }
 function cloudCfgMissingHint(c){
   c = c || getCloudCfg();
-  if (c.provider === 'baidu') return '请填写百度 OCR 的 API Key 和 Secret Key';
-  if (c.provider === 'tencent') return '请填写腾讯云 OCR 的 SecretId 和 SecretKey';
+  if (!cloudSecureAvailable()) return '云端 OCR 仅在 Android App 中可用（密钥使用系统安全存储）';
+  if (c.provider === 'baidu') return '请填写百度 OCR 的 API Key 和 Secret Key 并保存';
+  if (c.provider === 'tencent') return '请填写腾讯云 OCR 的 SecretId 和 SecretKey 并保存';
   if (c.provider === 'custom') return '请填写自定义接口地址（仅支持 https:// 开头）';
   return '请先完成云端 OCR 配置';
 }
@@ -4642,20 +4900,15 @@ window.__liziCloudResponse = function(id){
     json: function(){ try { return Promise.resolve(JSON.parse(text)); } catch (e) { return Promise.reject(e); } }
   });
 };
-function nativeCloudRequest(url, opts, ms){
+/* 云端 OCR 专用原生通道：JS 只传图片/接口地址，密钥注入与签名在原生完成 */
+function nativeCloudOcrRequest(methodName, arg, body, ms){
   const native = window.LizhiNative;
-  if (!native || typeof native.cloudHttpRequestAsync !== 'function' || typeof native.takeCloudResponse !== 'function') return null;
-  let parsed;
-  try { parsed = new URL(url); } catch (e) { return Promise.reject(new Error('云端接口地址格式不正确')); }
-  if (parsed.protocol !== 'https:') return Promise.reject(new Error('仅支持 HTTPS 云端接口'));
-  const method = String((opts && opts.method) || 'GET').toUpperCase();
-  const headers = Object.assign({}, (opts && opts.headers) || {});
-  const body = (opts && opts.body != null) ? String(opts.body) : '';
+  if (!native || typeof native[methodName] !== 'function' || typeof native.takeCloudResponse !== 'function') return null;
   return new Promise(function(resolve, reject){
-    const id = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
+    const id = 'o' + Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
     liziCloudPending[id] = { resolve: resolve, reject: reject };
     try {
-      native.cloudHttpRequestAsync(id, url, method, JSON.stringify(headers), body, Math.max(5000, Math.round(ms || 30000)));
+      native[methodName](id, String(arg == null ? '' : arg), String(body == null ? '' : body), Math.max(5000, Math.round(ms || 35000)));
     } catch (e) {
       delete liziCloudPending[id];
       reject(new Error('云端请求发送失败'));
@@ -4679,171 +4932,10 @@ function nativeAiRequest(url, body, ms){
     }
   });
 }
-async function fetchCloudWithTimeout(url, opts, ms){
-  if (window.LizhiNative && typeof window.LizhiNative.cloudHttpRequestAsync === 'function' && typeof window.LizhiNative.takeCloudResponse === 'function') {
-    try {
-      return await nativeCloudRequest(url, opts, ms);
-    } catch (e) {
-      const m = (e && e.message) || '';
-      if (/超时|仅支持|未允许|云端|网络请求失败|无法连接|权限|格式/.test(m)) throw new Error(m);
-      throw new Error('无法连接云端 OCR，请检查网络连接');
-    }
-  }
-  const ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-  const timer = setTimeout(function(){ try { if (ctl) ctl.abort(); } catch (e) {} }, ms || 30000);
-  try {
-    const o = Object.assign({}, opts || {});
-    if (ctl) o.signal = ctl.signal;
-    return await fetch(url, o);
-  } catch (e) {
-    if (e && e.name === 'AbortError') throw new Error('云端识别超时，请稍后再试');
-    throw new Error('无法连接云端 OCR，请检查网络连接');
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/* 轻量 SHA-256 / HMAC-SHA256（纯 JS，用于腾讯云 TC3 签名；不依赖 crypto.subtle） */
-const _SHA256_K = new Uint32Array([
-  0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
-  0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
-  0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
-  0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
-  0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
-  0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
-  0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
-  0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
-]);
-function _cloudUtf8Bytes(str){
-  if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(str);
-  const out = [];
-  for (let i = 0; i < str.length; i++) {
-    let c = str.charCodeAt(i);
-    if (c < 0x80) out.push(c);
-    else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
-    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
-      const c2 = str.charCodeAt(++i);
-      const cp = 0x10000 + ((c - 0xd800) << 10) + (c2 - 0xdc00);
-      out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 63), 0x80 | ((cp >> 6) & 63), 0x80 | (cp & 63));
-    } else out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
-  }
-  return new Uint8Array(out);
-}
-function _sha256Bytes(bytes){
-  const l = bytes.length;
-  const total = (((l + 9 + 63) >> 6) << 6);
-  const buf = new Uint8Array(total);
-  buf.set(bytes); buf[l] = 0x80;
-  const dv = new DataView(buf.buffer);
-  const bitLen = l * 8;
-  dv.setUint32(total - 8, Math.floor(bitLen / 0x100000000), false);
-  dv.setUint32(total - 4, bitLen >>> 0, false);
-  let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
-  let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
-  const w = new Uint32Array(64);
-  for (let off = 0; off < total; off += 64) {
-    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4, false);
-    for (let i = 16; i < 64; i++) {
-      const x = w[i - 15], y = w[i - 2];
-      const s0 = ((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3);
-      const s1 = ((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10);
-      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
-    }
-    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
-    for (let i = 0; i < 64; i++) {
-      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
-      const ch = (e & f) ^ (~e & g);
-      const t1 = (h + S1 + ch + _SHA256_K[i] + w[i]) >>> 0;
-      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
-      const maj = (a & b) ^ (a & c) ^ (b & c);
-      const t2 = (S0 + maj) >>> 0;
-      h = g; g = f; f = e; e = (d + t1) >>> 0;
-      d = c; c = b; b = a; a = (t1 + t2) >>> 0;
-    }
-    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
-    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
-  }
-  const out = new Uint8Array(32);
-  const odv = new DataView(out.buffer);
-  [h0, h1, h2, h3, h4, h5, h6, h7].forEach(function(v, i){ odv.setUint32(i * 4, v, false); });
-  return out;
-}
-function _hmacSha256Bytes(keyBytes, msgBytes){
-  const block = 64;
-  let k = keyBytes;
-  if (k.length > block) k = _sha256Bytes(k);
-  const kp = new Uint8Array(block); kp.set(k);
-  const inner = new Uint8Array(block + msgBytes.length);
-  const outer = new Uint8Array(block + 32);
-  for (let i = 0; i < block; i++) { inner[i] = kp[i] ^ 0x36; outer[i] = kp[i] ^ 0x5c; }
-  inner.set(msgBytes, block);
-  outer.set(_sha256Bytes(inner), block);
-  return _sha256Bytes(outer);
-}
-function _bytesToHex(bytes){
-  let s = '';
-  for (let i = 0; i < bytes.length; i++) s += (bytes[i] < 16 ? '0' : '') + bytes[i].toString(16);
-  return s;
-}
-function _sha256Hex(str){ return _bytesToHex(_sha256Bytes(_cloudUtf8Bytes(str))); }
-
-/* 生成腾讯云 OCR（TC3-HMAC-SHA256）请求头；单独拆出便于验证签名 */
-function cloudTencentHeaders(cfg, b64, tsOverride){
-  const secretId = String(cfg.tencentSecretId || '').trim();
-  const secretKey = String(cfg.tencentSecretKey || '').trim();
-  const region = String(cfg.tencentRegion || '').trim() || 'ap-guangzhou';
-  const host = 'ocr.tencentcloudapi.com';
-  const service = 'ocr';
-  const action = 'GeneralBasicOCR';
-  const version = '2018-11-19';
-  const timestamp = tsOverride || Math.floor(Date.now() / 1000);
-  const date = new Date(timestamp * 1000).toISOString().slice(0, 10);
-  const payload = JSON.stringify({ ImageBase64: b64 });
-  const contentType = 'application/json; charset=utf-8';
-  const signedHeaders = 'content-type;host';
-  const canonicalRequest = 'POST\n/\n\ncontent-type:' + contentType + '\nhost:' + host + '\n\n' + signedHeaders + '\n' + _sha256Hex(payload);
-  const credentialScope = date + '/' + service + '/tc3_request';
-  const stringToSign = 'TC3-HMAC-SHA256\n' + timestamp + '\n' + credentialScope + '\n' + _sha256Hex(canonicalRequest);
-  const kDate = _hmacSha256Bytes(_cloudUtf8Bytes('TC3' + secretKey), _cloudUtf8Bytes(date));
-  const kService = _hmacSha256Bytes(kDate, _cloudUtf8Bytes(service));
-  const kSigning = _hmacSha256Bytes(kService, _cloudUtf8Bytes('tc3_request'));
-  const signature = _bytesToHex(_hmacSha256Bytes(kSigning, _cloudUtf8Bytes(stringToSign)));
-  const authorization = 'TC3-HMAC-SHA256 Credential=' + secretId + '/' + credentialScope + ', SignedHeaders=' + signedHeaders + ', Signature=' + signature;
-  return {
-    'Content-Type': contentType,
-    'Authorization': authorization,
-    'X-TC-Action': action,
-    'X-TC-Timestamp': String(timestamp),
-    'X-TC-Version': version,
-    'X-TC-Region': region
-  };
-}
-
 async function cloudOcrBaidu(cfg, b64){
-  const apiKey = String(cfg.baiduApiKey || '').trim();
-  const secretKey = String(cfg.baiduSecretKey || '').trim();
-  const tokenKey = apiKey + '|' + secretKey;
-  let token = OCR.baiduToken;
-  if (!token || OCR.baiduTokenKey !== tokenKey || !OCR.baiduTokenExp || Date.now() > OCR.baiduTokenExp - 60000) {
-    const url = 'https://aip.baidubce.com/oauth/2.0/token?grant_type=client_credentials&client_id=' + encodeURIComponent(apiKey) + '&client_secret=' + encodeURIComponent(secretKey);
-    const r = await fetchCloudWithTimeout(url, { method: 'POST' }, 20000);
-    const j = await r.json().catch(function(){ return {}; });
-    if (!j.access_token) {
-      throw new Error('百度 OCR 授权失败：' + (j.error_description || j.error_msg || ('HTTP ' + r.status + '，请检查 API Key / Secret Key 是否正确')));
-    }
-    token = j.access_token;
-    OCR.baiduToken = token;
-    OCR.baiduTokenKey = tokenKey;
-    OCR.baiduTokenExp = Date.now() + (Number(j.expires_in) || 2592000) * 1000;
-  }
+  if (!cloudSecureAvailable()) throw new Error('云端 OCR 仅在 Android App 中可用（密钥使用系统安全存储）');
   const variant = cfg.baiduVariant === 'accurate_basic' ? 'accurate_basic' : 'general_basic';
-  const api = 'https://aip.baidubce.com/rest/2.0/ocr/v1/' + variant + '?access_token=' + encodeURIComponent(token);
-  const body = 'image=' + encodeURIComponent(b64) + '&detect_direction=true';
-  const r2 = await fetchCloudWithTimeout(api, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: body
-  }, 35000);
+  const r2 = await nativeCloudOcrRequest('baiduOcrRequestAsync', variant, b64, 35000);
   const j2 = await r2.json().catch(function(){ return {}; });
   if (j2.error_code) {
     const code = j2.error_code;
@@ -4857,12 +4949,9 @@ async function cloudOcrBaidu(cfg, b64){
 }
 
 async function cloudOcrTencent(cfg, b64){
-  const headers = cloudTencentHeaders(cfg, b64);
-  const r = await fetchCloudWithTimeout('https://ocr.tencentcloudapi.com', {
-    method: 'POST',
-    headers: headers,
-    body: JSON.stringify({ ImageBase64: b64 })
-  }, 35000);
+  if (!cloudSecureAvailable()) throw new Error('云端 OCR 仅在 Android App 中可用（密钥使用系统安全存储）');
+  const region = String(cfg.tencentRegion || '').trim() || 'ap-guangzhou';
+  const r = await nativeCloudOcrRequest('tencentOcrRequestAsync', region, b64, 35000);
   const j = await r.json().catch(function(){ return {}; });
   const resp = j && j.Response;
   if (resp && resp.Error) {
@@ -4910,14 +4999,10 @@ async function cloudOcrCustom(cfg, b64){
     try { allowed = !!window.LizhiNative.approveCloudOcrHost(host); } catch (e) { allowed = false; }
     if (!allowed) throw new Error('未允许访问自定义接口 ' + host);
   }
-  const headers = { 'Content-Type': 'application/json' };
-  const key = String(cfg.customKey || '').trim();
-  if (key) headers['Authorization'] = 'Bearer ' + key;
-  const r = await fetchCloudWithTimeout(url, {
-    method: 'POST',
-    headers: headers,
-    body: JSON.stringify({ image_base64: b64 })
-  }, 35000);
+  if (!cloudSecureAvailable()) throw new Error('云端 OCR 仅在 Android App 中可用（密钥使用系统安全存储）');
+  // 访问令牌由原生注入 Authorization，JS 不接触明文。
+  const r = await nativeCloudOcrRequest('customOcrRequestAsync', url,
+    JSON.stringify({ image_base64: b64 }), 35000);
   const raw = await r.text();
   if (!r.ok) throw new Error('自定义 OCR 接口返回 HTTP ' + r.status + (raw ? '：' + raw.slice(0, 120) : ''));
   let text = '';
@@ -4936,39 +5021,66 @@ async function cloudOcrRequest(b64){
 
 function cloudCardHTML(){
   const c = getCloudCfg();
+  const secure = cloudSecureAvailable();
   const ready = cloudCfgReady(c);
   const enabled = !!c.enabled && ready;
   const p = c.provider;
+  // 密钥输入永不回填明文：已保存只显示占位，留空不改、输入新值覆盖。
+  const secretField = function(field, label, placeholder){
+    const saved = cloudHasSecret(field);
+    return '<div class="cloud-field"><label>' + label + ' <small>' +
+      (secure ? (saved ? '已安全保存' : '未保存') : '仅 Android App 可用') + '</small></label>' +
+      '<input type="password" data-cloud-secret="' + field + '" value="" placeholder="' +
+      (saved ? '已保存，输入新值可替换（留空不改）' : placeholder) +
+      '" autocomplete="new-password" autocapitalize="off" spellcheck="false"' +
+      (secure ? '' : ' disabled') + '></div>';
+  };
   let fields = '';
   if (p === 'baidu') {
     fields =
-      '<div class="cloud-field"><label>API Key</label><input type="text" data-cloud="baiduApiKey" value="' + esc(c.baiduApiKey || '') + '" placeholder="百度智能云 OCR 应用的 API Key" autocomplete="off" autocapitalize="off" spellcheck="false"></div>' +
-      '<div class="cloud-field"><label>Secret Key</label><input type="password" data-cloud="baiduSecretKey" value="' + esc(c.baiduSecretKey || '') + '" placeholder="对应的 Secret Key" autocomplete="new-password" spellcheck="false"></div>' +
+      secretField('baiduApiKey', 'API Key', '百度智能云 OCR 应用的 API Key') +
+      secretField('baiduSecretKey', 'Secret Key', '对应的 Secret Key') +
       '<div class="cloud-field"><label>接口版本</label><div class="seg small cloud-variant">' +
         '<button class="' + (c.baiduVariant !== 'accurate_basic' ? 'active' : '') + '" data-action="cloud-baidu-variant" data-variant="general_basic">标准版</button>' +
         '<button class="' + (c.baiduVariant === 'accurate_basic' ? 'active' : '') + '" data-action="cloud-baidu-variant" data-variant="accurate_basic">高精度版</button>' +
       '</div></div>';
   } else if (p === 'tencent') {
     fields =
-      '<div class="cloud-field"><label>SecretId</label><input type="text" data-cloud="tencentSecretId" value="' + esc(c.tencentSecretId || '') + '" placeholder="腾讯云访问管理里的 SecretId" autocomplete="off" autocapitalize="off" spellcheck="false"></div>' +
-      '<div class="cloud-field"><label>SecretKey</label><input type="password" data-cloud="tencentSecretKey" value="' + esc(c.tencentSecretKey || '') + '" placeholder="对应的 SecretKey" autocomplete="new-password" spellcheck="false"></div>' +
+      secretField('tencentSecretId', 'SecretId', '腾讯云访问管理里的 SecretId') +
+      secretField('tencentSecretKey', 'SecretKey', '对应的 SecretKey') +
       '<div class="cloud-field"><label>地域 Region <small>选填</small></label><input type="text" data-cloud="tencentRegion" value="' + esc(c.tencentRegion || '') + '" placeholder="默认 ap-guangzhou" autocomplete="off" autocapitalize="off" spellcheck="false"></div>';
   } else {
     fields =
       '<div class="cloud-field"><label>接口地址</label><input type="url" data-cloud="customUrl" value="' + esc(c.customUrl || '') + '" placeholder="https://你的服务/ocr" autocomplete="off" autocapitalize="off" spellcheck="false"></div>' +
-      '<div class="cloud-field"><label>访问令牌 <small>选填</small></label><input type="password" data-cloud="customKey" value="' + esc(c.customKey || '') + '" placeholder="填了会加 Authorization: Bearer …" autocomplete="new-password" spellcheck="false"></div>';
+      secretField('customKey', '访问令牌 <small>选填</small>', '填了会加 Authorization: Bearer …');
   }
+  const providerFields = CLOUD_PROVIDER_SECRET_FIELDS[p] || [];
+  const anySaved = providerFields.some(function(f){ return cloudHasSecret(f); });
+  const secretButtons = secure
+    ? '<div class="ai-key-row"><button type="button" class="ai-key-btn" data-action="cloud-save-secrets">保存密钥</button>' +
+      (anySaved ? '<button type="button" class="ai-clear-btn" data-action="cloud-clear-secrets">清除已保存密钥</button>' : '') +
+      '</div>'
+    : '';
+  const legacyFields = secure ? [] : cloudLegacyPlaintextFields();
+  const standaloneNotice = secure ? ''
+    : '<div class="cloud-warn">⚠️ 独立 HTML 版不支持云端 OCR：密钥需存入 Android App 的系统安全存储，请在 App 中配置。' +
+      (legacyFields.length
+        ? '检测到旧版保存在本机的云端密钥（当前未启用、不会发送）；建议在 App 中重新填写后清除这里的旧密钥。' +
+          ' <button type="button" class="ai-clear-btn" data-action="cloud-clear-legacy">清除旧密钥</button>'
+        : '') +
+      '</div>';
   const insecureCustom = p === 'custom' && !!String(c.customUrl || '').trim() && !/^https:\/\//i.test(String(c.customUrl || '').trim());
   const hintByProvider = p === 'baidu'
-    ? '在百度智能云控制台创建「文字识别」应用后，复制 API Key 和 Secret Key。一般先用标准版；如果提示没有权限，再改选账号已开通的版本。'
+    ? '在百度智能云控制台创建「文字识别」应用后，复制 API Key 和 Secret Key，填好后点「保存密钥」。一般先用标准版；如果提示没有权限，再改选账号已开通的版本。'
     : (p === 'tencent'
-      ? '在腾讯云控制台开通「文字识别 OCR」，再到访问管理创建 SecretId / SecretKey；本应用调用 GeneralBasicOCR 接口。'
-      : '自定义接口约定：应用会 POST JSON {"image_base64":"..."} 到该地址；返回 {"text":"识别出的文字"} 即可（也兼容 words_result、result 数组等常见格式）。');
+      ? '在腾讯云控制台开通「文字识别 OCR」，再到访问管理创建 SecretId / SecretKey，填好后点「保存密钥」；本应用调用 GeneralBasicOCR 接口。'
+      : '自定义接口约定：应用会 POST JSON {"image_base64":"..."} 到该地址；返回 {"text":"识别出的文字"} 即可（也兼容 words_result、result 数组等常见格式）。访问令牌填好后点「保存密钥」。');
   return '<section class="me-card" id="cloudOcrCard">' +
-    '<div class="card-title"><span>云端 OCR（可选）</span><small id="cloudOcrStatus" style="font-weight:400;color:var(--sub);font-size:11.5px">' + (ready ? (c.enabled ? '自动兜底已开启' : '已配置 · 未开启') : '未配置') + '</small></div>' +
+    '<div class="card-title"><span>云端 OCR（可选）</span><small id="cloudOcrStatus" style="font-weight:400;color:var(--sub);font-size:11.5px">' + (ready ? (c.enabled ? '自动兜底已开启' : '已配置 · 未开启') : (secure ? '未配置' : '仅 Android App 可用')) + '</small></div>' +
     '<div class="cloud-head"><div><b>本地识别不行时用云端重试</b><small>开启后，只有本地没认出金额、置信度偏低或识别失败时，才把当前这张截图上传给云端 OCR；平时仍然完全离线。</small></div>' +
       '<button class="cloud-switch ' + (enabled ? 'active' : '') + '" data-action="cloud-toggle" role="switch" aria-checked="' + (enabled ? 'true' : 'false') + '" aria-label="开启云端 OCR 自动兜底"></button></div>' +
     '<div class="cloud-body">' +
+      standaloneNotice +
       '<div class="cloud-label">服务商</div>' +
       '<div class="seg small cloud-provider-seg">' +
         '<button class="' + (p === 'baidu' ? 'active' : '') + '" data-action="cloud-provider" data-provider="baidu">百度 OCR</button>' +
@@ -4976,10 +5088,11 @@ function cloudCardHTML(){
         '<button class="' + (p === 'custom' ? 'active' : '') + '" data-action="cloud-provider" data-provider="custom">自定义接口</button>' +
       '</div>' +
       fields +
+      secretButtons +
       '<div class="cloud-warn" id="cloudInsecureTip" style="' + (insecureCustom ? '' : 'display:none;') + '">⚠️ 出于安全考虑，自定义接口仅支持 HTTPS；当前地址不会启用，请改用 https:// 地址。</div>' +
       '<div class="cloud-hint-line">' + esc(hintByProvider) + '</div>' +
       approvedHostRowHTML('cloud') +
-      '<div class="cloud-foot">☁️ 配置和密钥只保存在本机，不会写进导出的备份文件；每次调用会消耗服务商额度。</div>' +
+      '<div class="cloud-foot">🔐 密钥只存入 Android 原生 Keystore 加密存储，不写入账本状态与导出备份；每次调用会消耗服务商额度。</div>' +
     '</div>' +
   '</section>';
 }
@@ -7362,12 +7475,9 @@ function ensurePdfEngine(){
   if (pdfWorkerReady) return;
   const el = document.getElementById('pdfWorkerSrc');
   const src = el ? el.textContent : '';
-  if (src && src.length > 2000) {
-    const blobUrl = URL.createObjectURL(new Blob([src], { type: 'application/javascript' }));
-    window.pdfjsLib.GlobalWorkerOptions.workerSrc = blobUrl;
-  } else {
-    window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://fastly.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
-  }
+  if (!src || src.length <= 2000) throw new Error('内置 PDF 解析组件缺失，请安装最新版 App 后再试');
+  const blobUrl = URL.createObjectURL(new Blob([src], { type: 'application/javascript' }));
+  window.pdfjsLib.GlobalWorkerOptions.workerSrc = blobUrl;
   pdfWorkerReady = true;
 }
 const PDF_HEADER_KEYS = [
@@ -8093,7 +8203,7 @@ document.addEventListener('click', function(e){
     case 'import-data': { const f = $('#importFile'); f.value = ''; f.click(); break; }
     case 'clear-data':
       if (confirm('确定要清空所有记账数据吗？此操作不可恢复。')) {
-        if (confirm('再次确认：将删除全部账单、预算、银行卡、支付习惯和总结弹窗记录；\n自定义分类、云端 OCR 与 AI 视觉识别配置会保留。确定继续吗？')) {
+        if (confirm('再次确认：将删除全部账单、预算、银行卡、支付习惯和总结弹窗记录，并关闭本地 API 服务、清除其 Token；\n自定义分类、云端 OCR 与 AI 视觉识别配置会保留。确定继续吗？')) {
           const keepMeta = {};
           if (state.meta && state.meta.cloudOcr) keepMeta.cloudOcr = state.meta.cloudOcr;
           if (state.meta && state.meta.aiVision) keepMeta.aiVision = deepClone(state.meta.aiVision);
@@ -8103,15 +8213,20 @@ document.addEventListener('click', function(e){
           const prevState = state;
           const prevReportQueue = reportQueue;
           const prevReportCurrent = reportCurrent;
+          const prevApiCfg = apiStopAndClearGlobalCfg();
           state = { records: [], budget: 0, meta: keepMeta };
           reportQueue = []; reportCurrent = null;
           if (!save()) {
             state = prevState; reportQueue = prevReportQueue; reportCurrent = prevReportCurrent;
+            apiRestoreGlobalCfg(prevApiCfg);
             render(); break;
           }
+          const tokenCleared = apiClearStoredToken();
           rescheduleLedgerReminders();
           ui.tab = 'bills'; ui.billMonth = monthKeyOf(new Date()); ui.billFilter = 'all';
-          render(); toast('已清空账单数据（分类、云端与 AI 配置已保留）');
+          render(); toast(tokenCleared
+            ? '已清空账单数据，本地 API 已关闭并清除 Token（分类、云端与 AI 配置已保留）'
+            : '已清空账单数据，本地 API 已关闭，但 Token 清除失败，请在 API 接入页重新生成 Token 使旧 Token 失效', 5200);
         }
       }
       break;
@@ -8194,6 +8309,54 @@ document.addEventListener('click', function(e){
       c.baiduVariant = el.dataset.variant === 'accurate_basic' ? 'accurate_basic' : 'general_basic';
       if (!save()) { c.baiduVariant = prevVariant; break; }
       renderKeepScroll();
+      break;
+    }
+    case 'cloud-save-secrets': {
+      const n = nativeSecretBridge();
+      if (!n) { toast('请在 Android App 中保存云端 OCR 密钥'); break; }
+      const inputs = document.querySelectorAll('#cloudOcrCard [data-cloud-secret]');
+      let entered = 0, savedCount = 0;
+      inputs.forEach(function(inp){
+        const field = inp.dataset.cloudSecret;
+        const value = String(inp.value || '').trim();
+        if (!value || !CLOUD_SECRET_FIELDS[field]) return;
+        entered++;
+        let ok = false;
+        try { ok = !!n.saveNamedSecret(CLOUD_SECRET_FIELDS[field], value); } catch (e) { ok = false; }
+        if (ok) { savedCount++; inp.value = ''; }
+      });
+      if (!entered) { toast('请先输入要保存的密钥（留空表示不修改已保存的密钥）'); break; }
+      if (savedCount < entered) { toast('部分密钥保存失败，请检查输入是否合法（不能含空格或中文）'); break; }
+      renderKeepScroll();
+      toast('密钥已用系统安全存储保存');
+      break;
+    }
+    case 'cloud-clear-secrets': {
+      const n = nativeSecretBridge();
+      if (!n) break;
+      const c = getCloudCfg();
+      if (!confirm('确定清除已保存的' + cloudProviderName(c.provider) + '密钥吗？')) break;
+      let ok = true;
+      (CLOUD_PROVIDER_SECRET_FIELDS[c.provider] || []).forEach(function(field){
+        try { if (!n.clearNamedSecret(CLOUD_SECRET_FIELDS[field])) ok = false; } catch (e) { ok = false; }
+      });
+      if (!ok) { toast('清除密钥失败'); break; }
+      if (c.enabled && !cloudCfgReady(c)) { c.enabled = false; save(); }
+      renderKeepScroll();
+      toast('已清除保存的密钥');
+      break;
+    }
+    case 'cloud-clear-legacy': {
+      if (!confirm('确定清除旧版保存在本机的云端 OCR 密钥吗？清除后无法恢复，需要时请在 Android App 中重新填写。')) break;
+      const metas = [];
+      if (state.meta) metas.push(state.meta);
+      (state.ledgers || []).forEach(function(l){ if (l && l.meta && metas.indexOf(l.meta) < 0) metas.push(l.meta); });
+      metas.forEach(function(m){
+        if (m.cloudOcr) Object.keys(CLOUD_SECRET_FIELDS).forEach(function(f){ m.cloudOcr[f] = ''; });
+      });
+      if (!save()) break;
+      renderKeepScroll();
+      toast('已清除旧密钥');
       break;
     }
     /* 图片识别 */
@@ -8307,8 +8470,9 @@ document.addEventListener('input', function(e){
   if (t.id === 'addNote' && addState) { addState.note = t.value; return; }
   if (t.id === 'addRemark' && addState) { addState.remark = t.value; return; }
   if (t.dataset.cloud) {
-    const cc = getCloudCfg();
     const key = t.dataset.cloud;
+    if (CLOUD_SECRET_FIELDS[key]) return; // 密钥只经「保存密钥」进 Keystore，不写 state
+    const cc = getCloudCfg();
     const prevVal = cc[key], prevEnabled = cc.enabled;
     cc[key] = t.value;
     if (cc.enabled && !cloudCfgReady(cc)) cc.enabled = false;
@@ -8692,6 +8856,7 @@ function sanitizeCustomCatList(list, tp){
   });
   return out;
 }
+/* 密钥字段在此保留仅作旧明文迁移来源/独立版遗留；App 内迁移后清空，备份导出整段删除 cloudOcr。 */
 function sanitizeCloudOcrConfig(src){
   const c = (src && typeof src === 'object' && !Array.isArray(src)) ? src : {};
   return {
@@ -8721,7 +8886,7 @@ function sanitizeDeletedLedgerItem(x, depth){
   }
   const metaIn = (src.meta && typeof src.meta === 'object' && !Array.isArray(src.meta)) ? deepClone(src.meta) : {};
   const meta = normalizeMetaObject(metaIn, (typeof depth === 'number' ? depth + 1 : 1));
-  meta.api = { enabled: false, port: 18765, token: '' };
+  delete meta.api; // 本地 API 配置为全局单例,不随账本进回收站/备份
   meta.cloudOcr = sanitizeCloudOcrConfig({});
   meta.aiVision = sanitizeAiVisionConfig({});
   meta.webdav = { url: '', user: '' };
@@ -8850,14 +9015,15 @@ function normalizeMetaObject(meta, _depth){
   else meta.fxSyncAt = Number(meta.fxSyncAt);
   if (typeof meta.fxSource !== 'string') meta.fxSource = '';
   else meta.fxSource = cleanImportText(meta.fxSource, 80, true);
-  if (!meta.api || typeof meta.api !== 'object' || Array.isArray(meta.api)) meta.api = {};
-  if (typeof meta.api.enabled !== 'boolean') meta.api.enabled = false;
-  if (!(meta.api.port >= 1024 && meta.api.port <= 65535)) meta.api.port = 18765;
-  if (typeof meta.api.token !== 'string') meta.api.token = '';
+  delete meta.api; // 本地 API 配置已全局化(独立 key),账本内旧配置一律清除
   meta.catBudgets = sanitizeCatBudgets(meta.catBudgets);
   meta.alerts = sanitizeAlertsObject(meta.alerts);
   meta.savingsGoal = sanitizeSavingsGoal(meta.savingsGoal);
-  if (!meta.alertState || typeof meta.alertState !== 'object' || Array.isArray(meta.alertState)) meta.alertState = {};
+  meta.alertState = sanitizeAlertStateValue(meta.alertState);
+  meta.lastPay = isPayId(meta.lastPay) ? meta.lastPay : '';
+  meta.lastPayAcct = meta.lastPay ? cleanImportText(meta.lastPayAcct, 24, true) : '';
+  if (typeof meta.lastMonthSummary !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(meta.lastMonthSummary)) meta.lastMonthSummary = '';
+  if (!isValidImportDate(meta.lastWeekendSummary)) meta.lastWeekendSummary = '';
   meta.cloudOcr = sanitizeCloudOcrConfig(meta.cloudOcr);
   meta.aiVision = sanitizeAiVisionConfig(meta.aiVision);
   if (!meta.webdav || typeof meta.webdav !== 'object' || Array.isArray(meta.webdav)) meta.webdav = { url: '', user: '' };
@@ -8884,17 +9050,44 @@ function normalizeMetaObject(meta, _depth){
     if (meta.homeModules.indexOf('ticket') === -1) meta.homeModules.push('ticket');
     meta.featurePackVersion = 3;
   }
+  if (!Number.isInteger(meta.featurePackVersion) || meta.featurePackVersion < 0 || meta.featurePackVersion > 1000) meta.featurePackVersion = 3;
+  // 白名单:未知 meta 字段(污染/未来版本残留)不保留,防未清洗内容进入渲染与备份
+  const META_KEYS = { cards:1, customCats:1, hiddenCats:1, incomeGoal:1, recurring:1, debts:1, templates:1, members:1, settlements:1, deletedLedgers:1, deletedRecords:1, recordTombstones:1, catRules:1, fxRates:1, fxAutoRates:1, fxMode:1, fxAutoSync:1, fxRateDate:1, fxSyncAt:1, fxSource:1, catBudgets:1, alerts:1, savingsGoal:1, alertState:1, cloudOcr:1, aiVision:1, webdav:1, homeModules:1, featurePackVersion:1, lastPay:1, lastPayAcct:1, lastMonthSummary:1, lastWeekendSummary:1 };
+  Object.keys(meta).forEach(function(k){ if (!META_KEYS[k]) delete meta[k]; });
   return meta;
+}
+function sanitizeAlertStateValue(src){
+  const a = (src && typeof src === 'object' && !Array.isArray(src)) ? src : {};
+  function flags(v){
+    const o = (v && typeof v === 'object' && !Array.isArray(v)) ? v : {};
+    const out = {};
+    if (o['80'] === true) out['80'] = true;
+    if (o['100'] === true) out['100'] = true;
+    return out;
+  }
+  const cat = {};
+  if (a.cat && typeof a.cat === 'object' && !Array.isArray(a.cat)) {
+    Object.keys(a.cat).slice(0, 200).forEach(function(k){
+      const id = normImportId(k);
+      if (id) cat[id] = flags(a.cat[k]);
+    });
+  }
+  return {
+    month: (typeof a.month === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(a.month)) ? a.month : '',
+    total: flags(a.total),
+    cat: cat
+  };
 }
 function newLedgerObject(id, name, icon, template, records, budget, meta){
   const m = normalizeMetaObject(meta || {});
+  const b = sanitizeCentsValue(budget, 0);
   return {
-    id: id,
-    name: String(name || '日常账本').slice(0, 12),
-    icon: String(icon || '🏠').slice(0, 4),
-    template: template || 'daily',
+    id: normImportId(id) || 'l_daily',
+    name: cleanImportText(name, 12, true) || '日常账本',
+    icon: cleanImportText(icon, 4, true) || '🏠',
+    template: cleanImportText(template, 20, true) || 'daily',
     records: Array.isArray(records) ? records : [],
-    budget: (typeof budget === 'number' && isFinite(budget) && budget >= 0) ? budget : 0,
+    budget: b === null ? 0 : b,
     meta: m
   };
 }
@@ -8968,7 +9161,15 @@ function createLedger(name, templateId){
   const meta = normalizeMetaObject({
     customCats: custom,
     members: tpl.members ? deepClone(tpl.members) : undefined,
-    cloudOcr: state.meta.cloudOcr ? deepClone(state.meta.cloudOcr) : undefined,
+    // 本地 API 配置为全局单例,新建账本不复制、不重置；云 OCR 只复制非密钥
+    // 配置,密钥在 Keystore 中全局共用,不随账本复制。
+    cloudOcr: state.meta.cloudOcr ? {
+      enabled: !!state.meta.cloudOcr.enabled,
+      provider: state.meta.cloudOcr.provider,
+      baiduVariant: state.meta.cloudOcr.baiduVariant,
+      tencentRegion: state.meta.cloudOcr.tencentRegion,
+      customUrl: state.meta.cloudOcr.customUrl
+    } : undefined,
     aiVision: state.meta.aiVision ? deepClone(state.meta.aiVision) : undefined,
     lastPay: state.meta.lastPay,
     lastPayAcct: state.meta.lastPayAcct
@@ -9878,6 +10079,18 @@ function renderBackupTool(){
 function exportQuarantineCopy(key){
   let raw = '';
   try { raw = localStorage.getItem(key) || ''; } catch (e) {}
+  // 导出前再脱敏一次：旧隔离副本可能含迁移前的云密钥明文。
+  const known = [];
+  const metas = [];
+  if (state.meta) metas.push(state.meta);
+  (state.ledgers || []).forEach(function(l){ if (l && l.meta && metas.indexOf(l.meta) < 0) metas.push(l.meta); });
+  metas.forEach(function(m){
+    if (m.cloudOcr) Object.keys(CLOUD_SECRET_FIELDS).forEach(function(f){
+      if (String(m.cloudOcr[f] || '').trim()) known.push(String(m.cloudOcr[f]).trim());
+    });
+    if (m.api && String(m.api.token || '').trim()) known.push(String(m.api.token).trim());
+  });
+  raw = scrubLegacySecretText(raw, known);
   if (!raw) { toast('隔离副本不存在'); return; }
   if (!confirm('⚠️ 隔离副本是未加密的原始数据，包含全部账本与敏感信息。\n\n确定要导出吗？导出后请妥善保管，不要随意分享。')) return;
   const fname = '栗子记账隔离副本_' + ymd(new Date()) + '.json';
@@ -10161,7 +10374,7 @@ function sanitizeImportedRecord(raw){
     note: cleanImportText(raw.note, 40, true),
     remark: cleanImportText(raw.remark, 80, false),
     pay: pay, payAcct: payAcct,
-    source: (raw.source === 'ocr' || raw.source === 'excel' || raw.source === 'bank' || raw.source === 'recurring') ? raw.source : 'manual',
+    source: (raw.source === 'ocr' || raw.source === 'excel' || raw.source === 'bank' || raw.source === 'recurring' || raw.source === 'api' || raw.source === 'ai' || raw.source === 'cloud') ? raw.source : 'manual',
     createdAt: createdRaw || Date.now(),
     updatedAt: updatedAt,
     extId: cleanImportText(raw.extId, 160, true),
@@ -12000,34 +12213,67 @@ function apiNative(){
   return null;
 }
 function apiCfg(){
-  if (!state.meta.api || typeof state.meta.api !== 'object' || Array.isArray(state.meta.api)) {
-    state.meta.api = { enabled: false, port: 18765, token: '' };
-  }
-  const c = state.meta.api;
-  if (typeof c.enabled !== 'boolean') c.enabled = false;
-  if (!(c.port >= 1024 && c.port <= 65535)) c.port = 18765;
-  if (typeof c.token !== 'string') c.token = '';
+  // 全局单例配置(独立 key),与当前账本无关;切/删/新建账本不改变服务状态
+  const c = globalApiCfg();
+  const clean = sanitizeApiCfgValue(c);
+  c.enabled = clean.enabled; c.port = clean.port; if ('token' in c) delete c.token;
   return c;
 }
-function apiNewToken(){
-  const cryptoObj = (typeof globalThis !== 'undefined' && globalThis.crypto) ||
-    (typeof window !== 'undefined' && window.crypto);
-  if (!cryptoObj || typeof cryptoObj.getRandomValues !== 'function') {
-    throw new Error('当前环境不支持安全随机数，无法生成 API Token');
-  }
-  const bytes = new Uint8Array(32);
-  cryptoObj.getRandomValues(bytes);
-  return Array.prototype.map.call(bytes, function(b){ return ('0' + b.toString(16)).slice(-2); }).join('');
+/* Token 只存 Keystore：原生生成/保存，启服务时原生取用，JS 不回读。
+   仅生成（首次开启或重新生成）时新值一次性返回并暂存内存供抄录，
+   刷新页面后不再显示，只能重新生成查看新值（旧 Token 随即失效）。
+   与 apiCfg 配置对象解耦：配置里不再保存 token 明文。 */
+let apiSessionToken = '';
+function apiStopServer(){
+  const n = apiNative();
+  if (n) { try { n.stopLocalApi(); } catch (e) {} }
+  apiRuntime = { running: false, port: 0 };
 }
-function apiEnsureToken(){
+/* 清空数据:停服务并清全局配置,返回旧配置供保存失败时回滚恢复。
+   原生 Token 不在此清:等清空保存成功后由 apiClearStoredToken 清除,
+   这样保存失败回滚时旧 Token 仍有效、服务可原样重启。 */
+function apiStopAndClearGlobalCfg(){
+  const prev = Object.assign({}, apiCfg());
+  if (legacyApiTokenPending) prev.token = legacyApiTokenPending; // 仅供回滚恢复,不落盘为配置字段
+  apiStopServer();
+  clearGlobalApiCfg();
+  return prev;
+}
+function apiRestoreGlobalCfg(prev){
   const c = apiCfg();
-  if (!c.token || c.token.length < 16) {
-    let token = '';
-    try { token = apiNewToken(); } catch (e) { return ''; }
-    if (!token) return '';
-    c.token = token;
+  Object.assign(c, sanitizeApiCfgValue(prev));
+  legacyApiTokenPending = legacyApiTokenValue(prev && prev.token);
+  persistGlobalApiCfg();
+  if (c.enabled) {
+    const res = apiStartServer();
+    if (!res.ok) { c.enabled = false; persistGlobalApiCfg(); }
   }
-  return c.token;
+}
+/* 清空数据保存成功后清除 Keystore 中的 Token 与会话展示值 */
+function apiClearStoredToken(){
+  apiSessionToken = '';
+  let ok = true;
+  const n = apiNative();
+  if (n && typeof n.clearNamedSecret === 'function') {
+    try { ok = !!n.clearNamedSecret('local_api_token'); } catch (e) { ok = false; }
+  }
+  if (legacyApiTokenPending) { legacyApiTokenPending = ''; persistGlobalApiCfg(); }
+  return ok;
+}
+function apiHasStoredToken(){
+  const n = apiNative();
+  if (!n || typeof n.hasNamedSecret !== 'function') return false;
+  try { return !!n.hasNamedSecret('local_api_token'); } catch (e) { return false; }
+}
+function apiRegenerateTokenNative(){
+  const n = apiNative();
+  if (!n || typeof n.regenerateLocalApiToken !== 'function') return '';
+  let token = '';
+  try { token = String(n.regenerateLocalApiToken() || ''); } catch (e) { token = ''; }
+  if (token.length < 32) return '';
+  apiSessionToken = token;
+  if (legacyApiTokenPending) { legacyApiTokenPending = ''; persistGlobalApiCfg(); }
+  return token;
 }
 function apiRefreshRuntime(){
   const n = apiNative();
@@ -12042,11 +12288,12 @@ function apiStartServer(){
   const n = apiNative();
   if (!n) return { ok: false, error: '当前环境不支持本地 API（需 Android App）' };
   const c = apiCfg();
-  const token = apiEnsureToken();
-  if (!token) return { ok: false, error: 'secure_random_unavailable' };
-  c.token = token;
+  // 首次开启且尚无 Token 时原生生成并一次性展示；已有 Token 时原生取用。
+  if (!apiHasStoredToken() && !apiRegenerateTokenNative()) {
+    return { ok: false, error: 'token_unavailable' };
+  }
   try {
-    const res = JSON.parse(n.startLocalApi(c.port, c.token));
+    const res = JSON.parse(n.startLocalApi(c.port, ''));
     apiRuntime.running = !!res.ok;
     apiRuntime.port = res.ok ? c.port : 0;
     return res;
@@ -12054,11 +12301,11 @@ function apiStartServer(){
 }
 function apiToggleApi(){
   const c = apiCfg();
-  const prev = { enabled: c.enabled, port: c.port, token: c.token };
+  const prev = { enabled: c.enabled, port: c.port };
   const n = apiNative();
   if (c.enabled) {
     c.enabled = false;
-    if (!save()) { Object.assign(c, prev); renderToolPage(); render(); return; }
+    if (!persistGlobalApiCfg()) { Object.assign(c, prev); toast('保存失败：设备存储空间不足，本地 API 配置未保存'); renderToolPage(); render(); return; }
     if (n) { try { n.stopLocalApi(); } catch (e) {} }
     apiRuntime = { running: false, port: 0 };
     renderToolPage(); render();
@@ -12069,14 +12316,15 @@ function apiToggleApi(){
   if (!res.ok) {
     Object.assign(c, prev);
     apiRuntime = { running: false, port: 0 };
-    const msg = res.error === 'secure_random_unavailable' ? '当前环境不支持安全随机数，无法生成 API Token' : (res.error || '未知错误');
+    const msg = res.error === 'token_unavailable' ? '无法生成或读取 API Token（系统安全存储不可用）' : (res.error || '未知错误');
     toast('启动失败：' + msg); renderToolPage(); return;
   }
   c.enabled = true;
-  if (!save()) {
+  if (!persistGlobalApiCfg()) {
     Object.assign(c, prev);
     if (n) { try { n.stopLocalApi(); } catch (e) {} }
     apiRuntime = { running: false, port: 0 };
+    toast('保存失败：设备存储空间不足，本地 API 配置未保存');
     renderToolPage(); render(); return;
   }
   renderToolPage(); render();
@@ -12087,7 +12335,7 @@ function apiSavePort(){
   const p = parseInt((inp || {}).value, 10);
   if (!(p >= 1024 && p <= 65535)) { toast('端口需在 1024-65535 之间'); return; }
   const c = apiCfg();
-  const prev = { enabled: c.enabled, port: c.port, token: c.token };
+  const prev = { enabled: c.enabled, port: c.port };
   const was = c.enabled;
   const n = apiNative();
   if (was && n) { try { n.stopLocalApi(); } catch (e) {} }
@@ -12100,11 +12348,12 @@ function apiSavePort(){
       startFailed = true;
     }
   }
-  if (!save()) {
+  if (!persistGlobalApiCfg()) {
     Object.assign(c, prev);
     if (n) { try { n.stopLocalApi(); } catch (e) {} }
     apiRuntime = { running: false, port: 0 };
     if (was) { try { apiStartServer(); } catch (e) {} }
+    toast('保存失败：设备存储空间不足，本地 API 配置未保存');
     renderToolPage(); render(); return;
   }
   renderToolPage(); render();
@@ -12113,36 +12362,39 @@ function apiSavePort(){
 }
 function apiRegenToken(){
   const c = apiCfg();
-  const prev = { enabled: c.enabled, port: c.port, token: c.token };
-  let token = '';
-  try { token = apiNewToken(); } catch (e) {
-    toast('当前环境不支持安全随机数，无法生成 API Token');
-    return;
-  }
-  if (!token) { toast('当前环境不支持安全随机数，无法生成 API Token'); return; }
-  c.token = token;
   const n = apiNative();
-  if (c.enabled && n) {
+  if (!n) { toast('当前环境不支持本地 API（需 Android App）'); return; }
+  if (!confirm('重新生成后旧 Token 立即失效，已配置的客户端需改用新 Token。新 Token 仅本次显示，请抄录保存。确定重新生成吗？')) return;
+  const token = apiRegenerateTokenNative();
+  if (!token) { toast('Token 生成失败（系统安全存储不可用）'); return; }
+  let restartFailed = false;
+  if (c.enabled) {
     try { n.stopLocalApi(); } catch (e) {}
     const res = apiStartServer();
-    if (!res.ok) c.enabled = false;
-  }
-  if (!save()) {
-    Object.assign(c, prev);
-    if (n) { try { n.stopLocalApi(); } catch (e) {} }
-    apiRuntime = { running: false, port: 0 };
-    if (prev.enabled && n) { try { apiStartServer(); } catch (e) {} }
-    renderToolPage(); render(); return;
+    if (!res.ok) {
+      c.enabled = false;
+      restartFailed = true;
+      persistGlobalApiCfg();
+    }
   }
   renderToolPage(); render();
-  toast('Token 已更新' + (c.enabled ? '，服务已重启' : ''));
+  toast(restartFailed
+    ? 'Token 已更新，仅本次显示请抄录，但服务未重启，请检查端口后重新开启'
+    : 'Token 已更新，仅本次显示请抄录' + (c.enabled ? '，服务已重启' : ''), restartFailed ? 5200 : undefined);
 }
 function apiInit(){
   apiRefreshRuntime();
   const c = apiCfg();
+  if (!apiNative()) { apiCfgMigratedLegacy = false; return; } // 独立 HTML 版无原生桥:保留配置,不误禁用
+  // 与全局配置对齐:已禁用却在跑(旧账本残留/清空后)则停;端口不一致或刚迁移
+  // (运行中 Token 可能来自旧账本)则重启,确保 UI/配置/实际服务一致
+  if (apiRuntime.running && (!c.enabled || apiRuntime.port !== c.port || apiCfgMigratedLegacy)) {
+    apiStopServer();
+  }
+  apiCfgMigratedLegacy = false;
   if (c.enabled && !apiRuntime.running) {
     const res = apiStartServer();
-    if (!res.ok) { c.enabled = false; save(); }
+    if (!res.ok) { c.enabled = false; persistGlobalApiCfg(); }
   }
 }
 function apiCopyText(text, okMsg){
@@ -12432,14 +12684,14 @@ function apiOpenApiObject(){
 function apiDocsText(){
   const c = apiCfg();
   const base = apiBaseUrl();
-  const token = c.token || '<开启后生成的 token>';
+  const token = apiSessionToken || '<在 API 接入页重新生成 Token 后查看>';
   const lines = [
     '# 栗子记账 · 本地 API 接入文档',
     '',
     '- 服务地址：' + base + '（仅监听 127.0.0.1，本机回环）',
     '- 鉴权：请求头 `Authorization: Bearer ' + token + '`（或 `X-Lizi-Token: <token>`）；不接受 URL 查询参数传递 Token，避免泄漏到历史记录/日志',
     '- 响应格式：`{"ok":true,"data":...}` / `{"ok":false,"error":"..."}`，金额单位统一为元',
-    '- 注意：需保持栗子记账 App 进程存活；退出应用后服务自动停止；Token 只保存在本机，请勿写入 URL 或共享给他人',
+    '- 注意：需保持栗子记账 App 进程存活；退出应用后服务自动停止；Token 存于系统安全存储且仅生成时显示一次，请勿写入 URL 或共享给他人',
     '',
     '## 快速开始',
     '',
@@ -12491,7 +12743,8 @@ function renderApiTool(){
   const nativeOk = !!apiNative();
   const running = nativeOk && apiRuntime.running;
   const base = apiBaseUrl();
-  const token = c.token || '';
+  const token = apiSessionToken || '';
+  const tokenDisplay = token || (apiHasStoredToken() ? '已安全保存（不回显，重新生成可查看新 Token）' : '（开启后自动生成并仅显示一次）');
   const example = 'curl -s "' + base + '/api/records?limit=5" \\\n  -H "Authorization: Bearer ' + (token || '<token>') + '"';
   const rows = [
     ['GET', '/api/health', '存活探测（无需 Token）'], ['GET', '/api/status', '当前账本与本月概况'],
@@ -12506,18 +12759,18 @@ function renderApiTool(){
   }).join('');
   return '<div class="tool-scroll">' +
     '<section class="tool-card"><div class="tool-card-title"><span>本地 API 服务</span><small>仅 127.0.0.1 · Bearer Token</small></div>' +
-      '<div class="api-status"><span class="api-dot ' + (running ? 'on' : '') + '"></span><b>' + (running ? '运行中' : '未开启') + '</b>' +
+      '<div class="api-status"><span class="api-dot ' + (running ? 'on' : '') + '"></span><b>' + (running ? '运行中' : (c.enabled ? '已启用（未运行）' : '未开启')) + '</b>' +
         '<small>' + (nativeOk ? 'http://127.0.0.1:' + c.port : '当前环境不支持（需 Android App）') + '</small></div>' +
       '<div class="tool-form-grid">' +
         '<label>端口（1024-65535）<input class="tool-input" id="apiPort" type="number" inputmode="numeric" min="1024" max="65535" value="' + c.port + '"></label>' +
-        '<label>访问 Token<input class="tool-input" id="apiToken" readonly value="' + esc(token || '（开启后自动生成）') + '"></label>' +
+        '<label>访问 Token<input class="tool-input" id="apiToken" readonly value="' + esc(tokenDisplay) + '"></label>' +
       '</div>' +
       '<div class="webdav-btns">' +
         '<button class="tool-btn ' + (running ? 'danger-outline' : 'primary') + '" data-action="api-toggle" ' + (nativeOk ? '' : 'disabled') + '>' + (c.enabled ? '关闭本地 API' : '开启本地 API') + '</button>' +
         '<button class="tool-btn ghost" data-action="api-save">保存端口并重启</button>' +
         '<button class="tool-btn ghost" data-action="api-regen">重新生成 Token</button>' +
       '</div>' +
-      '<p class="tool-hint">服务只监听本机回环 127.0.0.1，不对局域网/外网开放；每次请求都要带 Token（未带返回 401）。Token 使用系统密码学安全随机数生成，不使用 Math.random() 降级；安全随机数不可用时会拒绝生成。App 退出后服务自动停止；USB 连接电脑时可先执行 <code>adb forward tcp:' + c.port + ' tcp:' + c.port + '</code> 让电脑上的脚本 / AI 访问。Token 不写入备份文件。</p>' +
+      '<p class="tool-hint">服务只监听本机回环 127.0.0.1，不对局域网/外网开放；每次请求都要带 Token（未带返回 401）。Token 由原生用 SecureRandom 生成并存入 Keystore，仅生成时显示一次，之后不回显（忘记只能重新生成，旧 Token 失效）。App 退出后服务自动停止；USB 连接电脑时可先执行 <code>adb forward tcp:' + c.port + ' tcp:' + c.port + '</code> 让电脑上的脚本 / AI 访问。Token 不写入备份文件。配置为全局生效，切换/新建/删除账本不会改变服务状态；清空数据时会关闭服务并清除 Token。</p>' +
     '</section>' +
     '<section class="tool-card"><div class="tool-card-title"><span>调用示例</span><small>curl</small></div>' +
       '<pre class="api-pre" id="apiCurlExample">' + esc(example) + '</pre>' +
@@ -12782,6 +13035,7 @@ document.addEventListener('change', function(e){
   // 兼容旧版本已打开过程中产生的 save/import 调用
   if (!state.meta) state.meta = normalizeMetaObject({});
   normalizeMetaObject(state.meta);
+  migrateLegacySecretsToNative();
   const added = processRecurring();
   scheduleBudgetCheck();
   scheduleRecurringNotifications();
@@ -12808,7 +13062,7 @@ if (corruptStateNotice) {
       ? '本地数据读取失败，已暂停保存以防覆盖原始数据，请释放存储空间后重启应用'
       : corruptStateNotice.partial
         ? (corruptStateNotice.quarantined
-          ? ('本地数据部分损坏，已隔离原始数据并跳过 ' + (corruptStateNotice.dropped || 0) + ' 条无法读取的记录；隔离副本可在「备份」工具页查看或尝试合并恢复')
+          ? ('本地数据部分损坏，已隔离原始数据并跳过 ' + (corruptStateNotice.dropped || 0) + ' 条无法读取的记录' + (corruptStateNotice.repaired ? '、修复 ' + corruptStateNotice.repaired + ' 处账本标识/字段' : '') + '；隔离副本可在「备份」工具页查看或尝试合并恢复')
           : '本地数据部分损坏且隔离备份失败，已暂停保存以防覆盖原始数据，请释放存储空间后重启应用')
         : corruptStateNotice.quarantined
           ? '本地数据损坏，原始数据已隔离备份，现以空账本启动；可从备份文件或「备份」工具页的隔离副本恢复'
@@ -12918,7 +13172,8 @@ window.__lizi = {
   cloudCfgReady: cloudCfgReady,
   cloudRequest: cloudOcrRequest,
   cloudCanvasJpeg: canvasToJpegBase64,
-  cloudCrypto: function(){ return { sha256Hex: _sha256Hex, hmacHex: function(k, m){ return _bytesToHex(_hmacSha256Bytes(_cloudUtf8Bytes(k), _cloudUtf8Bytes(m))); }, tencentHeaders: cloudTencentHeaders }; },
+  cloudHasSecret: cloudHasSecret,
+  migrateLegacySecrets: migrateLegacySecretsToNative,
   ocrState: function(){ return OCR; },
   addRecordForTest: function(r){ state.records.push(Object.assign({ id: uid(), createdAt: Date.now(), source: 'manual', time: '12:00', note: '' }, r)); save(); },
   catsFor: catsFor,

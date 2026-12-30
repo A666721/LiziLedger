@@ -74,7 +74,7 @@ vm.runInContext([
   extractFunction(appScript, 'aiBuildDraft'),
   extractFunction(appScript, 'aiCompareDrafts'),
   extractFunction(appScript, 'aiBuildChatPayload'),
-  appScript.slice(appScript.indexOf('const liziCloudPending'), appScript.indexOf('function nativeCloudRequest')),
+  appScript.slice(appScript.indexOf('const liziCloudPending'), appScript.indexOf('function nativeCloudOcrRequest')),
   extractFunction(appScript, 'nativeAiRequest'),
   extractAsyncFunction(appScript, 'aiFetchWithTimeout'),
   extractAsyncFunction(appScript, 'aiCallVisionModel'),

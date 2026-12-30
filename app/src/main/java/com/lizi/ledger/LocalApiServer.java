@@ -104,7 +104,7 @@ final class LocalApiServer {
 
     synchronized boolean start() {
         if (running.get()) return true;
-        if (jsBridge == null || token.length() < 16) return false;
+        if (jsBridge == null || token.length() < 32) return false;
         if (port < 1024 || port > 65535) return false;
         try {
             ServerSocket ss = new ServerSocket();

@@ -53,6 +53,25 @@ public class MainActivityHelpersTest {
         assertTrue(MainActivity.isValidAiApiKey("a".repeat(4096)));
     }
 
+    @Test public void validatesNamedSecretNamesAndValues() {
+        assertTrue(MainActivity.isValidNamedSecretName("baidu_api_key"));
+        assertTrue(MainActivity.isValidNamedSecretName("local_api_token"));
+        assertFalse(MainActivity.isValidNamedSecretName("ai_api_key"));
+        assertFalse(MainActivity.isValidNamedSecretName(null));
+        assertFalse(MainActivity.isValidNamedSecretName(""));
+        assertTrue(MainActivity.isValidNamedSecretValue("baidu_secret_key", "abcDEF123-_"));
+        assertFalse(MainActivity.isValidNamedSecretValue("baidu_secret_key", ""));
+        assertFalse(MainActivity.isValidNamedSecretValue("baidu_secret_key", "has space"));
+        assertFalse(MainActivity.isValidNamedSecretValue("baidu_secret_key", "中文密钥"));
+        assertFalse(MainActivity.isValidNamedSecretValue("unknown", "abc"));
+        assertFalse(MainActivity.isValidNamedSecretValue("custom_ocr_key", "a".repeat(1025)));
+        // 本地 API Token 长度下限 32、上限 256
+        assertFalse(MainActivity.isValidNamedSecretValue("local_api_token", "a".repeat(31)));
+        assertTrue(MainActivity.isValidNamedSecretValue("local_api_token", "a".repeat(32)));
+        assertTrue(MainActivity.isValidNamedSecretValue("local_api_token", "a".repeat(64)));
+        assertFalse(MainActivity.isValidNamedSecretValue("local_api_token", "a".repeat(257)));
+    }
+
     @Test public void tracksApprovedCloudHostsWithoutDroppingPreviousHost() {
         String list = MainActivity.mergeApprovedCloudHosts("", "api.deepseek.com");
         list = MainActivity.mergeApprovedCloudHosts(list, "ocr.example.com");

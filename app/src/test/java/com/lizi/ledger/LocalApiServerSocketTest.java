@@ -272,6 +272,7 @@ public class LocalApiServerSocketTest {
         };
         assertFalse(new LocalApiServer(version, port, "", bridge).start());
         assertFalse(new LocalApiServer(version, port, "short-token", bridge).start());
+        assertFalse(new LocalApiServer(version, port, "0123456789abcdef0123456789abcde", bridge).start());
         assertFalse(new LocalApiServer(version, port, TOKEN, null).start());
         assertFalse(new LocalApiServer((android.webkit.WebView) null, version, port, TOKEN).start());
     }

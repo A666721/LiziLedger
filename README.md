@@ -1,6 +1,6 @@
 # 栗子记账 LiziLedger
 
-本地离线优先的 Android 记账应用。当前源码版本：**v1.12.1 / versionCode 34**。
+本地离线优先的 Android 记账应用。当前源码版本：**v1.12.2 / versionCode 35**。
 
 ## 功能
 

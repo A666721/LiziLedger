@@ -48,6 +48,9 @@ final class ReminderScheduler {
         String m = message == null ? "" : message;
         synchronized (LOCK) {
             JSONObject map = load(app);
+            // 已存提醒数量上限：正常最多约 160 条，512 挡异常堆积；
+            // 已存在的 id 更新不受影响。
+            if (!map.has(id) && map.length() >= 512) return;
             try {
                 JSONObject item = new JSONObject();
                 item.put("triggerAt", at);
