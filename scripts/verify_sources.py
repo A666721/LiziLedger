@@ -27,6 +27,26 @@ class RepositoryIntegrityTests(unittest.TestCase):
         b = hashlib.sha256(ANDROID_HTML.read_bytes()).hexdigest()
         self.assertEqual(a, b, "Android assets/index.html is stale; sync it from 栗子记账.html")
 
+    def test_no_merge_conflict_markers_in_sources(self):
+        # A leftover conflict marker once broke the Android build while the
+        # HTML checks still passed; scan every text source so it cannot recur.
+        suffixes = {".java", ".js", ".py", ".html", ".md", ".yml", ".yaml",
+                    ".gradle", ".xml", ".json", ".txt", ".properties", ".pro"}
+        marker = re.compile(r"^(<{7}|>{7}|\|{7})( |$)")
+        offenders = []
+        for path in ROOT.rglob("*"):
+            if ".git" in path.parts or not path.is_file():
+                continue
+            if path.suffix.lower() not in suffixes and path.name not in {"gradlew", "gradlew.bat"}:
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for lineno, line in enumerate(text.splitlines(), 1):
+                # "=======" alone is a conflict separator in code; in Markdown
+                # it can be a legitimate setext heading underline, so skip it.
+                if marker.match(line) or (line == "=======" and path.suffix.lower() != ".md"):
+                    offenders.append(f"{path.relative_to(ROOT)}:{lineno}: {line}")
+        self.assertEqual(offenders, [], "Merge conflict markers left in sources:\n" + "\n".join(offenders))
+
     def test_standard_android_source_layout_is_used(self):
         self.assertTrue(MANIFEST.is_file(), "Missing app/src/main/AndroidManifest.xml")
         self.assertTrue(MAIN_JAVA.is_file(), "Missing app/src/main/java/com/lizi/ledger/MainActivity.java")

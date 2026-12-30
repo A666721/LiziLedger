@@ -621,7 +621,6 @@ public class MainActivity extends Activity {
         String v = sp.getString(aiPurpose ? KEY_AI_APPROVED_HOSTS : KEY_CLOUD_OCR_APPROVED_HOSTS, "");
         return v == null ? "" : v;
     }
-    }
 
     static boolean isValidAiApiKey(String raw) {
         if (raw == null) return false;
@@ -792,7 +791,6 @@ public class MainActivity extends Activity {
                     return cloudError("已保存的 AI API Key 无法解密（可能因系统安全存储变化），请在「设置 → AI 视觉识别」清除后重新保存", "ai_key_decrypt_failed");
                 }
                 aiApiKey = kr.key;
->>>>>>> 6597769 (fix: AI Key 原生代发与主机审批按用途分离)
             }
             String m = (method == null ? "GET" : method.trim().toUpperCase(Locale.US));
             if (!m.equals("GET") && !m.equals("POST")) return cloudError("不支持的请求方式");
