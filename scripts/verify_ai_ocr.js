@@ -64,7 +64,6 @@ vm.runInContext([
   extractFunction(appScript, 'aiVisionModel'),
   extractFunction(appScript, 'aiVisionSecureAvailable'),
   extractFunction(appScript, 'aiHasSavedApiKey'),
-  extractFunction(appScript, 'aiReadSavedApiKey'),
   extractFunction(appScript, 'aiVisionCfgReady'),
   extractFunction(appScript, 'aiVisionEndpoint'),
   extractFunction(appScript, 'aiBuildVisionPrompt'),
@@ -75,7 +74,8 @@ vm.runInContext([
   extractFunction(appScript, 'aiBuildDraft'),
   extractFunction(appScript, 'aiCompareDrafts'),
   extractFunction(appScript, 'aiBuildChatPayload'),
-  extractAsyncFunction(appScript, 'fetchCloudWithTimeout'),
+  appScript.slice(appScript.indexOf('const liziCloudPending'), appScript.indexOf('function nativeCloudRequest')),
+  extractFunction(appScript, 'nativeAiRequest'),
   extractAsyncFunction(appScript, 'aiFetchWithTimeout'),
   extractAsyncFunction(appScript, 'aiCallVisionModel'),
   extractFunction(appScript, 'aiApplyOcrResult'),
@@ -168,20 +168,38 @@ function errResp(status, objOrText) {
   assert.strictEqual(sandbox.OCR.stage, 'result');
   assert.strictEqual(sandbox.OCR.aiPending, null);
 
-  // 5. API 请求格式 + 成功响应（OpenAI 兼容）
+  // 5. API 请求经原生专用通道：JS 只传 url/body/超时，不接触 Key
   let captured = null;
-  sandbox.fetch = async function(url, opts){
-    captured = { url, opts };
-    return okResp('```json\n' + JSON.stringify(replyObj) + '\n```');
-  };
-  sandbox.window.LizhiNative = { approveCloudHost: function(){ return true; } };
-  const ok = await sandbox.aiCallVisionModel('QUJD', { cfg: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' }, apiKey: 'sk-test', now: NOW, timeoutMs: 200 });
+  let approveHost = null;
+  let fetchCalled = false;
+  sandbox.fetch = async function(){ fetchCalled = true; throw new Error('AI must not use browser fetch'); };
+  function mockNative(response, approveResult) {
+    sandbox.window.LizhiNative = {
+      saveAiApiKey: function(){ return true; },
+      hasAiApiKey: function(){ return true; },
+      approveAiHost: function(host){ approveHost = host; return approveResult !== false; },
+      aiHttpRequestAsync: function(id, url, body, ms){
+        captured = { id, url, body, ms };
+        sandbox.window.__liziCloudResponse(id);
+      },
+      takeCloudResponse: function(){
+        return typeof response === 'function' ? response() : JSON.stringify(response);
+      }
+    };
+  }
+  function nativeOk(content) {
+    return { ok: true, status: 200, body: JSON.stringify({ choices: [{ message: { content } }] }) };
+  }
+  mockNative(nativeOk('```json\n' + JSON.stringify(replyObj) + '\n```'));
+  const ok = await sandbox.aiCallVisionModel('QUJD', { cfg: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' }, now: NOW, timeoutMs: 200 });
   assert.strictEqual(ok.parsed.amount, 1000);
   assert.strictEqual(ok.parsed.note, '翟锦涛');
+  assert.strictEqual(approveHost, 'api.deepseek.com');
   assert.strictEqual(captured.url, 'https://api.deepseek.com/chat/completions');
-  assert.strictEqual(captured.opts.method, 'POST');
-  assert.strictEqual(captured.opts.headers.Authorization, 'Bearer sk-test');
-  const sent = JSON.parse(captured.opts.body);
+  assert.strictEqual(captured.ms, 5000, 'native timeout is clamped to at least 5s');
+  assert.strictEqual(fetchCalled, false, 'AI request must not fall back to browser fetch');
+  assert(!/Authorization|Bearer|sk-/.test(captured.body), 'JS payload must not contain Authorization or any key');
+  const sent = JSON.parse(captured.body);
   assert.strictEqual(sent.model, 'deepseek-flash');
   assert.strictEqual(sent.messages[0].content[0].type, 'text');
   assert(sent.messages[0].content[0].text.includes('2026-12-30'), 'prompt should include today date');
@@ -189,7 +207,7 @@ function errResp(status, objOrText) {
   assert.strictEqual(sent.messages[0].content[1].image_url.url, 'data:image/jpeg;base64,QUJD');
   assert.strictEqual(sent.stream, false);
 
-  // 6. API 异常专项：401/403、404、429、500、200+error、网络错误、空内容
+  // 6. API 异常专项：401/403、404、429、500、200+error、空内容
   const cases = [
     [401, { error: { message: 'invalid api key' } }, /AI 接口鉴权失败（HTTP 401）.*invalid api key/],
     [403, { error: { message: 'forbidden' } }, /AI 接口鉴权失败（HTTP 403）/],
@@ -201,50 +219,58 @@ function errResp(status, objOrText) {
     [200, { choices: [{ message: { content: 'not a json object' } }] }, /AI 返回内容不是有效 JSON/]
   ];
   for (const [status, body, re] of cases) {
-    sandbox.fetch = async function(){ return { ok: status >= 200 && status < 300, status, text: async () => (typeof body === 'string' ? body : JSON.stringify(body)) }; };
+    mockNative({ ok: true, status, body: JSON.stringify(body) });
     await assert.rejects(
-      sandbox.aiCallVisionModel('QUJD', { cfg: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' }, apiKey: 'sk-test', now: NOW, timeoutMs: 200 }),
+      sandbox.aiCallVisionModel('QUJD', { cfg: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' }, now: NOW, timeoutMs: 200 }),
       re,
       `status ${status} should surface friendly error`
     );
   }
   // HTTP 200 但整包不是 JSON
-  sandbox.fetch = async function(){ return { ok: true, status: 200, text: async () => '<html>gateway</html>' }; };
+  mockNative({ ok: true, status: 200, body: '<html>gateway</html>' });
   await assert.rejects(
-    sandbox.aiCallVisionModel('QUJD', { cfg: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' }, apiKey: 'sk-test', now: NOW, timeoutMs: 200 }),
+    sandbox.aiCallVisionModel('QUJD', { cfg: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' }, now: NOW, timeoutMs: 200 }),
     /AI 接口返回内容不是有效 JSON/
   );
-  // 网络错误
-  sandbox.fetch = async function(){ throw new TypeError('fetch failed'); };
+  // 原生网络错误与超时文案映射
+  mockNative({ ok: false, error: '网络请求失败：Unable to resolve host' });
   await assert.rejects(
-    sandbox.aiCallVisionModel('QUJD', { cfg: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' }, apiKey: 'sk-test', now: NOW, timeoutMs: 200 }),
+    sandbox.aiCallVisionModel('QUJD', { cfg: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' }, now: NOW, timeoutMs: 200 }),
     /AI 接口网络请求失败/
   );
-
-  // 7. 超时专项：请求挂起时 AbortController 触发并映射为 AI 超时
-  sandbox.fetch = function(url, opts){
-    return new Promise(function(resolve, reject){
-      if (opts && opts.signal) {
-        opts.signal.addEventListener('abort', function(){
-          const e = new Error('aborted'); e.name = 'AbortError'; reject(e);
-        });
-      }
-    });
-  };
-  const t0 = Date.now();
+  mockNative({ ok: false, error: '云端识别超时，请稍后再试' });
   await assert.rejects(
-    sandbox.aiCallVisionModel('QUJD', { cfg: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' }, apiKey: 'sk-test', now: NOW, timeoutMs: 30 }),
+    sandbox.aiCallVisionModel('QUJD', { cfg: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' }, now: NOW, timeoutMs: 200 }),
     /AI 识别超时，请稍后重试/
   );
-  assert(Date.now() - t0 < 1500, 'timeout should abort promptly');
 
-  // 8. 未保存 Key 时拒绝请求
-  sandbox.window.LizhiNative = { approveCloudHost: function(){ return true; } };
-  sandbox.fetch = async function(){ throw new Error('fetch should not be called without key'); };
+  // 7. 原生错误码透传：未保存 / 解密失败与服务端鉴权失败可区分
+  mockNative({ ok: false, error: '还没有保存 AI API Key，请先在「设置 → AI 视觉识别」保存', code: 'ai_key_missing' });
   await assert.rejects(
     sandbox.aiCallVisionModel('QUJD', { cfg: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' }, now: NOW }),
     /还没有保存 AI API Key/
   );
+  mockNative({ ok: false, error: '已保存的 AI API Key 无法解密（可能因系统安全存储变化），请在「设置 → AI 视觉识别」清除后重新保存', code: 'ai_key_decrypt_failed' });
+  await assert.rejects(
+    sandbox.aiCallVisionModel('QUJD', { cfg: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' }, now: NOW }),
+    /无法解密.*清除后重新保存/
+  );
+
+  // 8. 审批拒绝不发请求；无原生桥不降级 fetch
+  captured = null;
+  mockNative(nativeOk('{}'), false);
+  await assert.rejects(
+    sandbox.aiCallVisionModel('QUJD', { cfg: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' }, now: NOW }),
+    /未允许访问 AI 接口地址/
+  );
+  assert.strictEqual(captured, null, 'rejected approval must not send request');
+  sandbox.window.LizhiNative = {};
+  assert.strictEqual(sandbox.aiVisionSecureAvailable(), false);
+  await assert.rejects(
+    sandbox.aiCallVisionModel('QUJD', { cfg: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' }, now: NOW }),
+    /请在 Android App 中配置 AI 视觉识别/
+  );
+  assert.strictEqual(fetchCalled, false, 'standalone HTML must not send AI key via fetch');
 
   console.log('AI OCR checks passed');
 })().catch(function(e){

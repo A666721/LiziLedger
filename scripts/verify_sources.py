@@ -302,7 +302,11 @@ class RepositoryIntegrityTests(unittest.TestCase):
             "meta.aiVision = sanitizeAiVisionConfig(meta.aiVision);",
             "window.LizhiNative.saveAiApiKey(key)",
             "window.LizhiNative.clearAiApiKey()",
-            "approveCloudHost",
+            "approveAiHost",
+            "approveCloudOcrHost",
+            "aiHttpRequestAsync",
+            "ai-revoke-host",
+            "cloud-revoke-host",
         ]:
             self.assertIn(item, html, f"Missing AI vision guardrail: {item}")
         # AI 配置只允许 baseUrl / model，API Key 不得写入 state、localStorage 或导出备份
@@ -337,18 +341,41 @@ class RepositoryIntegrityTests(unittest.TestCase):
             "AES/GCM/NoPadding",
             "isValidAiApiKey",
             "saveAiApiKeySecure",
-            "getAiApiKeySecure",
+            "decryptAiApiKeySecure",
             "clearAiApiKeySecure",
-            "KEY_CLOUD_APPROVED_HOSTS",
+            "KEY_CLOUD_OCR_APPROVED_HOSTS",
+            "KEY_AI_APPROVED_HOSTS",
             "mergeApprovedCloudHosts",
             "isApprovedCloudHostList",
             "public boolean saveAiApiKey",
             "public boolean hasAiApiKey",
-            "public String getAiApiKey",
             "public boolean clearAiApiKey",
+            "public void aiHttpRequestAsync",
+            "public boolean approveAiHost",
+            "public boolean approveCloudOcrHost",
+            "public boolean revokeAiHost",
+            "public boolean revokeCloudOcrHost",
+            '"ai_approved_hosts"',
+            '"cloud_ocr_approved_hosts"',
+            "ai_key_missing",
+            "ai_key_decrypt_failed",
+            "截图和已保存的 AI API Key",
         ]:
             self.assertIn(item, java, f"Missing AI key secure storage guardrail: {item}")
         self.assertIn("validatesAiApiKeyInput", (ROOT / "app/src/test/java/com/lizi/ledger/MainActivityHelpersTest.java").read_text(encoding="utf-8"))
+        # AI Key 明文不得回读 JS：回读桥与旧共用审批入口必须不存在
+        self.assertNotIn("getAiApiKey", html)
+        self.assertNotIn("getAiApiKey", java)
+        self.assertNotIn("approveCloudHost", html)
+        self.assertNotIn("public boolean approveCloudHost", java)
+        # has 只查密文存在不解密；decrypt 失败不删密文
+        has_start = java.index("private synchronized boolean hasAiApiKeySecure()")
+        has_snippet = java[has_start:java.index("private synchronized boolean clearAiApiKeySecure()", has_start)]
+        self.assertNotIn("Cipher", has_snippet)
+        self.assertNotIn("decryptAiApiKeySecure()", has_snippet)
+        dec_start = java.index("private synchronized AiKeyResult decryptAiApiKeySecure()")
+        dec_snippet = java[dec_start:java.index("private synchronized boolean hasAiApiKeySecure()", dec_start)]
+        self.assertNotIn("remove(KEY_AI_API_KEY_ENC)", dec_snippet)
         # AndroidKeyStore 启用 randomizedEncryptionRequired 时只能由 Keystore 生成 IV，调用方自带 IV 会抛 InvalidAlgorithmParameterException
         self.assertIn("cipher.init(Cipher.ENCRYPT_MODE, secretKey);", java)
         self.assertIn("byte[] iv = cipher.getIV();", java)
@@ -428,8 +455,15 @@ class RepositoryIntegrityTests(unittest.TestCase):
             for u in uses:
                 self.assertRegex(u, r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$", f"Action is not pinned to a commit SHA: {u}")
 
+        gradle_text = (ROOT / "app/build.gradle").read_text(encoding="utf-8")
+        version_name = re.search(r'versionName\s+"([^"]+)"', gradle_text).group(1)
+        version_code = re.search(r"versionCode\s+(\d+)\b", gradle_text).group(1)
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("v1.12.0 / versionCode 33", readme)
+        self.assertIn(f"v{version_name} / versionCode {version_code}", readme)
+        source_notes = (ROOT / "源码说明.md").read_text(encoding="utf-8")
+        self.assertIn(f"# 栗子记账 v{version_name} 源码说明", source_notes)
+        self.assertIn(f"v{version_name} / versionCode {version_code}", source_notes)
+        self.assertIn(f"versionCode {version_code} / versionName {version_name}", source_notes)
         self.assertNotIn("- JSON 备份恢复、CSV 导出", readme)
         self.assertIn("不提供 CSV 导出", readme)
         self.assertIn("贪心近似", readme)
@@ -555,6 +589,20 @@ class RepositoryIntegrityTests(unittest.TestCase):
         ]:
             self.assertIn(item, html, f"Missing review Top5 guardrail: {item}")
         self.assertNotIn("此操作不可恢复。')) deleteLedger", html)
+
+    def test_workflow_version_and_permission_guardrails(self):
+        ci = (ROOT / ".github/workflows/android-ci.yml").read_text(encoding="utf-8")
+        self.assertIn("Verify version monotonicity against release tags", ci)
+        self.assertIn("git tag --merged HEAD", ci)
+        release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        top_level, _, jobs = release.partition("\njobs:")
+        self.assertIn("permissions: {}", top_level)
+        self.assertNotIn(": write", top_level,
+                         "release.yml top level must not grant write permissions")
+        self.assertIn("persist-credentials: false", release)
+        self.assertIn("group: release-${{ inputs.tag || github.ref_name }}", release)
+        for perm in ["contents: write", "id-token: write", "attestations: write"]:
+            self.assertIn(perm, jobs, f"signed-release job must keep {perm}")
 
 
 if __name__ == "__main__":

@@ -86,8 +86,12 @@ public class MainActivity extends Activity {
     private static final String AI_KEYSTORE_ALIAS = "lizi_ai_model_api_key";
     private static final int MAX_AI_API_KEY_CHARS = 4096;
     private static final String KEY_UI_THEME_DARK = "ui_theme_dark";
-    private static final String KEY_CLOUD_CUSTOM_HOST = "cloud_custom_host";
-    private static final String KEY_CLOUD_APPROVED_HOSTS = "cloud_approved_hosts";
+    private static final String KEY_CLOUD_OCR_APPROVED_HOSTS = "cloud_ocr_approved_hosts";
+    private static final String KEY_AI_APPROVED_HOSTS = "ai_approved_hosts";
+    // 旧版 AI 与自定义云端 OCR 共用的审批槽（单值 + v1.12.0 列表）：弹窗未
+    // 披露发送 AI Key，升级后只迁移到云端 OCR 列表，AI 用途须重新批准。
+    private static final String KEY_LEGACY_CLOUD_CUSTOM_HOST = "cloud_custom_host";
+    private static final String KEY_LEGACY_CLOUD_APPROVED_HOSTS = "cloud_approved_hosts";
     private static final String KEY_WEBDAV_HOST = "webdav_host";
     private static final String KEY_WIDGET_SUMMARY = "widget_summary";
     private static final String ENC_PREFIX = "LIZI-ENC1:";
@@ -589,23 +593,34 @@ public class MainActivity extends Activity {
         return false;
     }
 
-    private boolean isCloudHostApproved(String host) {
-        String h = normalizeHost(host);
-        if (h.isEmpty()) return false;
-        SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
-        if (h.equals(sp.getString(KEY_CLOUD_CUSTOM_HOST, ""))) return true;
-        return isApprovedCloudHostList(sp.getString(KEY_CLOUD_APPROVED_HOSTS, ""), h);
+    // aiPurpose=true 时无固定主机豁免，只认 AI 批准列表；false 时固定 OCR
+    // 主机或自定义 OCR 批准列表。两个用途互不串用，各自保留多主机列表。
+    static boolean hostAllowed(boolean aiPurpose, String host, String approvedHosts) {
+        if (host == null || host.isEmpty()) return false;
+        if (!aiPurpose && FIXED_CLOUD_HOSTS.contains(host)) return true;
+        return isApprovedCloudHostList(approvedHosts, host);
     }
 
-    private void rememberApprovedCloudHost(String host) {
-        String h = normalizeHost(host);
-        if (h.isEmpty()) return;
+    // 旧共用审批只迁移到云端 OCR 列表（旧弹窗未披露发送 AI Key），并清理残值。
+    private void migrateLegacyCloudHosts(SharedPreferences sp) {
+        if (!sp.contains(KEY_LEGACY_CLOUD_CUSTOM_HOST)
+                && !sp.contains(KEY_LEGACY_CLOUD_APPROVED_HOSTS)) return;
+        String list = sp.getString(KEY_CLOUD_OCR_APPROVED_HOSTS, "");
+        for (String part : String.valueOf(sp.getString(KEY_LEGACY_CLOUD_APPROVED_HOSTS, "")).split(",")) {
+            list = mergeApprovedCloudHosts(list, part);
+        }
+        list = mergeApprovedCloudHosts(list, sp.getString(KEY_LEGACY_CLOUD_CUSTOM_HOST, ""));
+        sp.edit().putString(KEY_CLOUD_OCR_APPROVED_HOSTS, list)
+                .remove(KEY_LEGACY_CLOUD_CUSTOM_HOST)
+                .remove(KEY_LEGACY_CLOUD_APPROVED_HOSTS).apply();
+    }
+
+    private String approvedHostsFor(boolean aiPurpose) {
         SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
-        String list = sp.getString(KEY_CLOUD_APPROVED_HOSTS, "");
-        list = mergeApprovedCloudHosts(list, sp.getString(KEY_CLOUD_CUSTOM_HOST, ""));
-        list = mergeApprovedCloudHosts(list, h);
-        sp.edit().putString(KEY_CLOUD_APPROVED_HOSTS, list)
-                .putString(KEY_CLOUD_CUSTOM_HOST, h).apply();
+        migrateLegacyCloudHosts(sp);
+        String v = sp.getString(aiPurpose ? KEY_AI_APPROVED_HOSTS : KEY_CLOUD_OCR_APPROVED_HOSTS, "");
+        return v == null ? "" : v;
+    }
     }
 
     static boolean isValidAiApiKey(String raw) {
@@ -660,35 +675,49 @@ public class MainActivity extends Activity {
         }
     }
 
-    private synchronized String getAiApiKeySecure() {
+    private enum AiKeyState { OK, MISSING, DECRYPT_FAILED }
+
+    private static final class AiKeyResult {
+        final AiKeyState state;
+        final String key;
+        AiKeyResult(AiKeyState state, String key) { this.state = state; this.key = key; }
+    }
+
+    // 解密失败（Keystore 瞬时异常、密文损坏等）绝不删除密文或别名：
+    // 恢复靠用户在设置页清除后重存，或直接保存新 Key 覆盖。
+    private synchronized AiKeyResult decryptAiApiKeySecure() {
         SharedPreferences sp = getSharedPreferences(PREFS_SECURE, MODE_PRIVATE);
         String enc = sp.getString(KEY_AI_API_KEY_ENC, "");
-        if (enc == null || enc.isEmpty()) return "";
+        if (enc == null || enc.isEmpty()) return new AiKeyResult(AiKeyState.MISSING, "");
         try {
             byte[] blob = Base64.decode(enc, Base64.NO_WRAP);
             if (blob.length < 12 + 16 || blob.length > 8192) {
-                sp.edit().remove(KEY_AI_API_KEY_ENC).commit();
-                return "";
+                return new AiKeyResult(AiKeyState.DECRYPT_FAILED, "");
             }
             KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
             ks.load(null);
-            if (!ks.containsAlias(AI_KEYSTORE_ALIAS)) return "";
+            if (!ks.containsAlias(AI_KEYSTORE_ALIAS)) return new AiKeyResult(AiKeyState.DECRYPT_FAILED, "");
             Key existing = ks.getKey(AI_KEYSTORE_ALIAS, null);
-            if (!(existing instanceof SecretKey)) return "";
+            if (!(existing instanceof SecretKey)) return new AiKeyResult(AiKeyState.DECRYPT_FAILED, "");
             byte[] iv = Arrays.copyOfRange(blob, 0, 12);
             byte[] ct = Arrays.copyOfRange(blob, 12, blob.length);
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.DECRYPT_MODE, (SecretKey) existing, new GCMParameterSpec(128, iv));
             String out = new String(cipher.doFinal(ct), StandardCharsets.UTF_8);
-            return isValidAiApiKey(out) ? out : "";
+            return isValidAiApiKey(out)
+                    ? new AiKeyResult(AiKeyState.OK, out)
+                    : new AiKeyResult(AiKeyState.DECRYPT_FAILED, "");
         } catch (Exception e) {
-            try { sp.edit().remove(KEY_AI_API_KEY_ENC).commit(); } catch (Exception ignored) {}
-            return "";
+            return new AiKeyResult(AiKeyState.DECRYPT_FAILED, "");
         }
     }
 
+    // 只查密文是否存在，不解密：渲染设置页不触碰 Keystore，
+    // 密文损坏时清除入口仍可见，用户可清除后重存。
     private synchronized boolean hasAiApiKeySecure() {
-        return isValidAiApiKey(getAiApiKeySecure());
+        String enc = getSharedPreferences(PREFS_SECURE, MODE_PRIVATE)
+                .getString(KEY_AI_API_KEY_ENC, "");
+        return enc != null && !enc.isEmpty();
     }
 
     private synchronized boolean clearAiApiKeySecure() {
@@ -718,7 +747,26 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static String cloudError(String msg, String code) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("ok", false);
+            o.put("error", msg);
+            if (code != null && !code.isEmpty()) o.put("code", code);
+            return o.toString();
+        } catch (Exception e) {
+            return "{\"ok\":false,\"error\":\"云端请求失败\"}";
+        }
+    }
+
     private String cloudHttpRequestSync(String rawUrl, String method, String headersJson, String body, int timeoutMs) {
+        return cloudHttpRequestSync(rawUrl, method, headersJson, body, timeoutMs, false);
+    }
+
+    // aiPurpose=true 时：只认 AI 槽批准（无固定主机豁免），忽略 JS 传入的
+    // headers，由原生解密 AI Key 并注入 Authorization，JS 不接触明文 Key。
+    private String cloudHttpRequestSync(String rawUrl, String method, String headersJson, String body,
+                                        int timeoutMs, boolean aiPurpose) {
         HttpURLConnection conn = null;
         try {
             URL url = new URL(rawUrl == null ? "" : rawUrl);
@@ -727,8 +775,24 @@ public class MainActivity extends Activity {
             if (host.isEmpty()) return cloudError("云端接口地址格式不正确");
             if (url.getPort() != -1 && url.getPort() != 443) return cloudError("仅支持 HTTPS 默认端口");
             if (url.getUserInfo() != null) return cloudError("云端接口地址格式不正确");
-            if (!FIXED_CLOUD_HOSTS.contains(host) && !isCloudHostApproved(host)) {
-                return cloudError("未允许访问该云端地址");
+            String approved = approvedHostsFor(aiPurpose);
+            if (!hostAllowed(aiPurpose, host, approved)) {
+                return aiPurpose
+                        ? cloudError("未允许访问该 AI 接口地址", "ai_host_not_approved")
+                        : cloudError("未允许访问该云端地址", "cloud_host_not_approved");
+            }
+            String aiApiKey = "";
+            if (aiPurpose) {
+                // 主机批准通过后才解密 Key，未批准不触碰 Key。
+                AiKeyResult kr = decryptAiApiKeySecure();
+                if (kr.state == AiKeyState.MISSING) {
+                    return cloudError("还没有保存 AI API Key，请先在「设置 → AI 视觉识别」保存", "ai_key_missing");
+                }
+                if (kr.state != AiKeyState.OK) {
+                    return cloudError("已保存的 AI API Key 无法解密（可能因系统安全存储变化），请在「设置 → AI 视觉识别」清除后重新保存", "ai_key_decrypt_failed");
+                }
+                aiApiKey = kr.key;
+>>>>>>> 6597769 (fix: AI Key 原生代发与主机审批按用途分离)
             }
             String m = (method == null ? "GET" : method.trim().toUpperCase(Locale.US));
             if (!m.equals("GET") && !m.equals("POST")) return cloudError("不支持的请求方式");
@@ -740,7 +804,10 @@ public class MainActivity extends Activity {
             conn.setInstanceFollowRedirects(false);
             conn.setUseCaches(false);
             conn.setRequestProperty("Accept", "application/json, text/plain, */*");
-            if (headersJson != null && !headersJson.trim().isEmpty()) {
+            if (aiPurpose) {
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setRequestProperty("Authorization", "Bearer " + aiApiKey);
+            } else if (headersJson != null && !headersJson.trim().isEmpty()) {
                 try {
                     JSONObject hj = new JSONObject(headersJson);
                     Iterator<String> it = hj.keys();
@@ -1191,14 +1258,15 @@ public class MainActivity extends Activity {
             });
         }
 
-        @JavascriptInterface
-        public boolean approveCloudHost(final String rawHost) {
+        private boolean approveHostInternal(final String rawHost, final String prefKey,
+                                            final boolean allowFixed, final String title,
+                                            final String message) {
             final String host = normalizeHost(rawHost);
             if (host.isEmpty()) return false;
-            if (FIXED_CLOUD_HOSTS.contains(host)) return true;
+            if (allowFixed && FIXED_CLOUD_HOSTS.contains(host)) return true;
             SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
-            if (host.equals(sp.getString(KEY_CLOUD_CUSTOM_HOST, ""))) return true;
-            if (isApprovedCloudHostList(sp.getString(KEY_CLOUD_APPROVED_HOSTS, ""), host)) return true;
+            migrateLegacyCloudHosts(sp);
+            if (isApprovedCloudHostList(sp.getString(prefKey, ""), host)) return true;
             if (isFinishing() || isDestroyed()) return false;
             final boolean[] result = {false};
             final CountDownLatch latch = new CountDownLatch(1);
@@ -1206,8 +1274,8 @@ public class MainActivity extends Activity {
                 @Override public void run() {
                     try {
                         new AlertDialog.Builder(MainActivity.this)
-                                .setTitle("允许访问云端 / AI 接口？")
-                                .setMessage("即将连接自定义地址：\n" + host + "\n\n只有你主动点击云端识别或 AI 重新识别时，才会把当前账单截图发送到该地址。")
+                                .setTitle(title)
+                                .setMessage(message)
                                 .setPositiveButton("允许", new DialogInterface.OnClickListener() {
                                     @Override public void onClick(DialogInterface d, int w) { result[0] = true; latch.countDown(); }
                                 })
@@ -1228,8 +1296,50 @@ public class MainActivity extends Activity {
                 }
             });
             try { latch.await(90, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
-            if (result[0]) rememberApprovedCloudHost(host);
+            if (result[0]) {
+                sp.edit().putString(prefKey,
+                        mergeApprovedCloudHosts(sp.getString(prefKey, ""), host)).apply();
+            }
             return result[0];
+        }
+
+        @JavascriptInterface
+        public boolean approveAiHost(final String rawHost) {
+            final String host = normalizeHost(rawHost);
+            return approveHostInternal(rawHost, KEY_AI_APPROVED_HOSTS, false,
+                    "允许 AI 接口访问？",
+                    "即将连接：\n" + host + "\n\n只有你主动点击「AI 重新识别」时，才会把当前账单截图和已保存的 AI API Key 一起发送到该地址。更换接口地址需要重新允许；已允许的地址可在「设置 → AI 视觉识别」中撤销。");
+        }
+
+        @JavascriptInterface
+        public boolean approveCloudOcrHost(final String rawHost) {
+            final String host = normalizeHost(rawHost);
+            return approveHostInternal(rawHost, KEY_CLOUD_OCR_APPROVED_HOSTS, true,
+                    "允许访问自定义云端 OCR？",
+                    "即将连接：\n" + host + "\n\n只有你主动点击云端识别时，才会把当前账单截图发送到该地址；如已填写访问令牌，也会一并发送。已允许的地址可在「设置 → 云端 OCR」中撤销。");
+        }
+
+        @JavascriptInterface
+        public String getApprovedAiHost() {
+            return approvedHostsFor(true);
+        }
+
+        @JavascriptInterface
+        public String getApprovedCloudOcrHost() {
+            return approvedHostsFor(false);
+        }
+
+        @JavascriptInterface
+        public boolean revokeAiHost() {
+            return getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove(KEY_AI_APPROVED_HOSTS).commit();
+        }
+
+        @JavascriptInterface
+        public boolean revokeCloudOcrHost() {
+            return getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .remove(KEY_CLOUD_OCR_APPROVED_HOSTS)
+                    .remove(KEY_LEGACY_CLOUD_CUSTOM_HOST)
+                    .remove(KEY_LEGACY_CLOUD_APPROVED_HOSTS).commit();
         }
 
         @JavascriptInterface
@@ -1239,6 +1349,18 @@ public class MainActivity extends Activity {
             submitNetworkRequest(reqId, cloudExecutor, cloudResponses, "window.__liziCloudResponse", new AsyncRequest() {
                 @Override public String execute() {
                     return cloudHttpRequestSync(rawUrl, method, headersJson, body, timeoutMs);
+                }
+            });
+        }
+
+        // AI 专用通道：JS 只传 url/body/超时，Authorization 由原生注入。
+        @JavascriptInterface
+        public void aiHttpRequestAsync(final String reqId, final String rawUrl,
+                                       final String body, final int timeoutMs) {
+            if (reqId == null || reqId.isEmpty()) return;
+            submitNetworkRequest(reqId, cloudExecutor, cloudResponses, "window.__liziCloudResponse", new AsyncRequest() {
+                @Override public String execute() {
+                    return cloudHttpRequestSync(rawUrl, "POST", null, body, timeoutMs, true);
                 }
             });
         }
@@ -1258,11 +1380,6 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public boolean hasAiApiKey() {
             return hasAiApiKeySecure();
-        }
-
-        @JavascriptInterface
-        public String getAiApiKey() {
-            return getAiApiKeySecure();
         }
 
         @JavascriptInterface

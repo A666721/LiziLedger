@@ -95,7 +95,15 @@ Object.assign(aaSandbox, {
 vm.createContext(aaSandbox);
 vm.runInContext([
   extractFunction(appScript, 'aaMembers'),
+  extractFunction(appScript, 'aaMemberName'),
+  extractFunction(appScript, 'aaExactSum'),
   extractFunction(appScript, 'aaSplitAmounts'),
+  extractFunction(appScript, 'aaReadAddForm'),
+  extractFunction(appScript, 'aaRefreshAddPreview'),
+  extractFunction(appScript, 'aaBuildSplitForAdd'),
+  extractFunction(appScript, 'aaReadCalcForm'),
+  extractFunction(appScript, 'aaPreviewCalc'),
+  extractConst(appScript, 'AA_TOOL_STATE').replace('const AA_TOOL_STATE', 'var AA_TOOL_STATE'),
   extractFunction(appScript, 'aaNetBalances'),
   extractFunction(appScript, 'aaSettlePlan'),
   extractFunction(appScript, 'checkInStats')
@@ -110,6 +118,64 @@ assert.deepStrictEqual(plain(aaSandbox.aaSplitAmounts({ amount: 100, split: { pa
 assert.deepStrictEqual(plain(aaSandbox.aaSplitAmounts({ amount: 100, split: { participants: ['me', 'a'], mode: 'exact', exact: { me: 10, a: 10 } } })), [
   { id: 'me', amount: 50 }, { id: 'a', amount: 50 }
 ]);
+
+// AA exact：只按 participants 求和（非参与人的 exact 不计入），存量不一致仍回退均摊（上一条）
+assert.strictEqual(aaSandbox.aaExactSum(['me', 'a'], { me: 6000, a: 3000, ghost: 99900 }), 9000);
+assert.strictEqual(aaSandbox.aaExactSum(['me', 'a'], { me: 6000 }), 6000);
+assert.strictEqual(aaSandbox.aaExactSum([], { me: 6000 }), 0);
+assert.strictEqual(aaSandbox.aaExactSum(['me'], null), 0);
+// 记一笔 AA exact 不一致：报错展示真实合计/差额且不保存；一致时 exact 按 participants 过滤
+aaSandbox.toasts = [];
+aaSandbox.toast = function(msg){ aaSandbox.toasts.push(String(msg)); };
+aaSandbox.addState = { amtStr: '100', aaEnabled: true, aa: { payer: 'me', participants: ['me', 'a'], mode: 'exact', exact: {} } };
+aaSandbox.exactInputs = [
+  { value: '60', dataset: { aaAddExact: 'me' } },
+  { value: '30', dataset: { aaAddExact: 'a' } },
+  { value: '999', dataset: { aaAddExact: 'ghost' } }
+];
+aaSandbox.$$ = function(sel){
+  if (sel === '[data-aa-add-member]') return [
+    { checked: true, dataset: { aaAddMember: 'me' } },
+    { checked: true, dataset: { aaAddMember: 'a' } }
+  ];
+  if (sel === '[data-aa-add-exact]') return aaSandbox.exactInputs;
+  return [];
+};
+assert.strictEqual(aaSandbox.aaBuildSplitForAdd(), null);
+assert(aaSandbox.toasts.some(function(t){ return t.includes('合计 ¥90.00') && t.includes('差额 ¥10.00'); }), 'AA exact 报错应展示真实合计与差额: ' + aaSandbox.toasts.join('|'));
+const aaPreviewEl = { innerHTML: '' };
+aaSandbox.$ = function(sel){ return sel === '#aaAddPreview' ? aaPreviewEl : null; };
+aaSandbox.aaRefreshAddPreview();
+assert(aaPreviewEl.innerHTML.includes('合计 ¥90.00') && aaPreviewEl.innerHTML.includes('差额 ¥10.00'));
+assert.strictEqual(aaPreviewEl.innerHTML.includes('将按均摊'), false, 'AA 预览不应再说将按均摊');
+aaSandbox.exactInputs[1].value = '40';
+const aaBuilt = plain(aaSandbox.aaBuildSplitForAdd());
+assert.deepStrictEqual(aaBuilt, { payer: 'me', participants: ['me', 'a'], mode: 'exact', exact: { me: 6000, a: 4000 } });
+// AA 试算 exact 不一致：展示真实合计/差额，不按均摊展示
+aaSandbox.AA_TOOL_STATE.mode = 'exact';
+aaSandbox.$$ = function(sel){
+  if (sel === '[data-aa-calc-member]') return [
+    { checked: true, dataset: { aaCalcMember: 'me' } },
+    { checked: true, dataset: { aaCalcMember: 'a' } }
+  ];
+  if (sel === '[data-aa-calc-exact]') return [
+    { value: '60', dataset: { aaCalcExact: 'me' } },
+    { value: '30', dataset: { aaCalcExact: 'a' } },
+    { value: '999', dataset: { aaCalcExact: 'ghost' } }
+  ];
+  return [];
+};
+const aaCalcEl = { innerHTML: '' };
+aaSandbox.$ = function(sel){
+  if (sel === '#aaCalcPreview') return aaCalcEl;
+  if (sel === '#aaCalcAmt') return { value: '100' };
+  if (sel === '#aaCalcMode') return { value: 'exact' };
+  if (sel === '#aaCalcPayer') return { value: 'me' };
+  return null;
+};
+aaSandbox.aaPreviewCalc();
+assert(aaCalcEl.innerHTML.includes('合计 ¥90.00') && aaCalcEl.innerHTML.includes('差额 ¥10.00'));
+assert.strictEqual(aaCalcEl.innerHTML.includes('按均摊'), false);
 
 // 三人 AA 午餐 90 元 + 小明 AA 打车 20 元 → 最少转账方案
 aaSandbox.state.meta.members = [
@@ -191,6 +257,7 @@ assert.strictEqual(cmp.rows[0].cat, 'fun');
 const apiSandbox = {};
 vm.createContext(apiSandbox);
 vm.runInContext([
+  extractConst(appScript, 'MAX_CENTS'),
   extractFunction(appScript, 'apiYuanToCents'),
   extractFunction(appScript, 'apiParseQuery'),
   extractFunction(appScript, 'liziApiTools'),
@@ -202,6 +269,12 @@ assert.strictEqual(apiSandbox.apiYuanToCents(0), null);
 assert.strictEqual(apiSandbox.apiYuanToCents(-3), null);
 assert.strictEqual(apiSandbox.apiYuanToCents('abc'), null);
 assert.strictEqual(apiSandbox.apiYuanToCents(true), null);
+assert.strictEqual(vm.runInContext('MAX_CENTS', apiSandbox), 9000000000000);
+assert.strictEqual(apiSandbox.apiYuanToCents(90000000000), 9000000000000, 'API 金额上限边界应通过');
+assert.strictEqual(apiSandbox.apiYuanToCents(90000000000.01), null, 'API 金额超过上限应拒绝');
+assert.strictEqual(apiSandbox.apiYuanToCents(Infinity), null);
+assert.strictEqual(apiSandbox.apiYuanToCents(NaN), null);
+assert.strictEqual(apiSandbox.apiYuanToCents('1e999'), null);
 assert.deepStrictEqual(JSON.parse(JSON.stringify(apiSandbox.apiParseQuery('month=2026-12&q=%E5%8D%88%E9%A4%90&limit=10'))), { month: '2026-12', q: '午餐', limit: '10' });
 assert.deepStrictEqual(JSON.parse(JSON.stringify(apiSandbox.apiParseQuery('bad%=1&month=2026-12'))), { 'bad%': '1', month: '2026-12' });
 const toolList = JSON.parse(JSON.stringify(apiSandbox.liziApiTools()));
@@ -210,6 +283,8 @@ assert.strictEqual(new Set(toolList.map(t => t.name)).size, toolList.length, 'to
 for (const t of toolList) {
   assert.ok(t.name && t.description && t.inputSchema && t.inputSchema.type === 'object', 'tool schema missing for ' + t.name);
 }
+assert.strictEqual(toolList.find(t => t.name === 'add_record').inputSchema.properties.amount.maximum, 90000000000);
+assert.strictEqual(toolList.find(t => t.name === 'set_budget').inputSchema.properties.amount.maximum, 90000000000);
 const toolsRes = JSON.parse(JSON.stringify(apiSandbox.apiHandleRequest('GET', '/api/tools', '', '')));
 assert.strictEqual(toolsRes.ok, true);
 assert.strictEqual(toolsRes.data.tools.length, toolList.length);
@@ -235,6 +310,10 @@ vm.createContext(backupSandbox);
 vm.runInContext([
   'const IMPORT_LIMITS = Object.freeze({ MAX_IMPORT_FILE_BYTES: 20 * 1024 * 1024, MAX_UNZIP_BYTES: 64 * 1024 * 1024, MAX_IMPORT_RECORDS: 50000, MAX_IMPORT_CUSTOM_CATS: 200, MAX_CSV_CHARS: 10 * 1024 * 1024, MAX_CSV_ROWS: 50000, MAX_XLSX_ENTRIES: 512, MAX_XLSX_UNCOMPRESSED_ENTRY: 32 * 1024 * 1024, MAX_XLSX_SHARED_STRINGS: 100000, MAX_XLSX_ROWS: 50000, MAX_XLSX_CELLS: 500000, MAX_PDF_PAGES: 200, MIN_BACKUP_ITER: 10000, MAX_BACKUP_ITER: 2000000, MAX_BACKUP_CIPHERTEXT: 20 * 1024 * 1024 });',
   extractConst(appScript, 'SAFE_ID_RE'),
+  extractConst(appScript, 'MAX_CENTS'),
+  extractFunction(appScript, 'validRecordTs'),
+  extractFunction(appScript, 'recordUpdatedAt'),
+  extractFunction(appScript, 'touchRecord'),
   extractConst(appScript, 'parseYmd'),
   extractConst(appScript, 'own'),
   extractConst(appScript, 'uid'),
@@ -263,6 +342,10 @@ vm.runInContext([
   extractFunction(appScript, 'sanitizeRecordSplit'),
   extractFunction(appScript, 'sanitizeDeletedRecordItem'),
   extractFunction(appScript, 'sanitizeDeletedRecordsValue'),
+  extractFunction(appScript, 'sanitizeRecordTombstoneItem'),
+  extractFunction(appScript, 'sanitizeRecordTombstonesValue'),
+  extractFunction(appScript, 'addRecordTombstone'),
+  extractFunction(appScript, 'removeRecordTombstone'),
   extractFunction(appScript, 'sanitizeDeletedLedgerItem'),
   extractFunction(appScript, 'sanitizeDeletedLedgersValue'),
   extractFunction(appScript, 'sanitizeCatRuleItem'),
@@ -282,6 +365,7 @@ vm.runInContext([
   extractFunction(appScript, 'ledgerById'),
   extractFunction(appScript, 'deepClone'),
   extractFunction(appScript, 'sanitizeImportedRecord'),
+  extractFunction(appScript, 'recordContentKey'),
   extractFunction(appScript, 'mergeRecordsArray'),
   extractBetween(appScript, 'function mergeCustomCatsInto(meta, src){', 'function mergeMetaInto('),
   extractFunction(appScript, 'mergeMetaInto'),
@@ -295,6 +379,8 @@ vm.runInContext([
   extractFunction(appScript, 'renameLedger'),
   extractFunction(appScript, 'ledgerRestore'),
   extractFunction(appScript, 'ledgerPurge'),
+  extractFunction(appScript, 'listCorruptQuarantineKeys'),
+  extractFunction(appScript, 'pruneCorruptQuarantine'),
   extractFunction(appScript, 'quarantineCorruptState'),
   extractFunction(appScript, 'loadState'),
   extractFunction(appScript, 'sanitizeLedgerForBackup'),
@@ -560,7 +646,7 @@ const multiBackup = {
     {
       id: 'l_daily', name: '旅行账本', icon: '✈️', template: 'travel', budget: 777700,
       records: [
-        { id: 'old_keep', type: 'expense', amount: 800, cat: 'other', date: '2026-12-02' },
+        { id: 'old_keep', type: 'expense', amount: 800, cat: 'other', date: '2026-12-02', createdAt: 1700000000000, updatedAt: 1790000000000 },
         { id: 'rec_a', type: 'expense', amount: 12000, cat: 'c_trip', date: '2026-12-22', note: 'AA 门票', split: { payer: 'me', participants: ['me', 'm_a'], mode: 'exact', exact: { me: 5000, m_a: 7000 } } }
       ],
       meta: {
@@ -703,6 +789,16 @@ vm.runInContext([
   extractConst(appScript, 'own'),
   extractConst(appScript, 'uid'),
   extractConst(appScript, 'isPayId'),
+  extractConst(appScript, 'MAX_CENTS'),
+  extractFunction(appScript, 'validRecordTs'),
+  extractFunction(appScript, 'recordUpdatedAt'),
+  extractFunction(appScript, 'touchRecord'),
+  extractConst(appScript, 'SAFE_ID_RE'),
+  extractFunction(appScript, 'normImportId'),
+  extractFunction(appScript, 'sanitizeRecordTombstoneItem'),
+  extractFunction(appScript, 'sanitizeRecordTombstonesValue'),
+  extractFunction(appScript, 'addRecordTombstone'),
+  extractFunction(appScript, 'removeRecordTombstone'),
   'const PAY_MAP = { wechat:{}, alipay:{}, bankcard:{}, cash:{}, other:{} };',
   extractFunction(appScript, 'parseTags'),
   extractFunction(appScript, 'deepClone'),
@@ -777,6 +873,7 @@ saveSandbox.failSave = false;
 saveSandbox.saveAdd();
 assert.strictEqual(saveSandbox.state.records.length, 1);
 assert.strictEqual(saveSandbox.state.records[0].amount, 1250);
+assert(saveSandbox.state.records[0].updatedAt > 0, 'saveAdd 新增应打 updatedAt');
 assert.strictEqual(saveSandbox.state.records[0].note, '午饭');
 assert.strictEqual(saveSandbox.addState, null);
 assert(saveSandbox.toasts.some(function(t){ return t.includes('已记一笔'); }));
@@ -814,6 +911,8 @@ saveSandbox.deleteRecord('d1');
 assert.strictEqual(saveSandbox.state.records.length, 0);
 assert.strictEqual(saveSandbox.state.meta.deletedRecords.length, 1);
 assert.strictEqual(saveSandbox.state.meta.deletedRecords[0].record.id, 'd1');
+assert.strictEqual(saveSandbox.state.meta.recordTombstones.length, 1, 'deleteRecord 应写墓碑');
+assert.strictEqual(saveSandbox.state.meta.recordTombstones[0].id, 'd1');
 assert(saveSandbox.toasts.some(function(t){ return t.includes('已移入回收站'); }));
 
 // 8. 本地 API 运行时：非法日期拒绝、账单增删、保存失败回滚、批量请求不丢单/不重复 ID
@@ -822,6 +921,16 @@ vm.createContext(apiRuntime);
 vm.runInContext([
   extractConst(appScript, 'own'),
   extractConst(appScript, 'isPayId'),
+  extractConst(appScript, 'MAX_CENTS'),
+  extractFunction(appScript, 'validRecordTs'),
+  extractFunction(appScript, 'recordUpdatedAt'),
+  extractFunction(appScript, 'touchRecord'),
+  extractConst(appScript, 'SAFE_ID_RE'),
+  extractFunction(appScript, 'normImportId'),
+  extractFunction(appScript, 'sanitizeRecordTombstoneItem'),
+  extractFunction(appScript, 'sanitizeRecordTombstonesValue'),
+  extractFunction(appScript, 'addRecordTombstone'),
+  extractFunction(appScript, 'removeRecordTombstone'),
   'const PAY_MAP = { wechat:{}, alipay:{}, bankcard:{}, cash:{}, other:{} };',
   extractFunction(appScript, 'isValidImportDate'),
   extractFunction(appScript, 'cleanImportText'),
@@ -910,6 +1019,7 @@ const apiId2 = apiRes.data.id;
 assert.notStrictEqual(apiId1, apiId2);
 assert.strictEqual(apiRuntime.state.records.length, 2);
 assert.strictEqual(apiRuntime.state.records[1].amount, 2050);
+assert(apiRuntime.state.records[0].updatedAt > 0, 'API 新增应打 updatedAt');
 
 apiRuntime.failSave = true;
 apiRes = apiJsonReq('POST', '/api/records', '', { amount: 30, date: '2026-12-03' });
@@ -935,6 +1045,7 @@ assert.strictEqual(apiRuntime.state.records.length, 1);
 assert.strictEqual(apiRuntime.state.records[0].id, apiId2);
 assert.strictEqual(apiRuntime.state.meta.deletedRecords.length, 1);
 assert.strictEqual(apiRuntime.state.meta.deletedRecords[0].record.id, apiId1);
+assert.strictEqual(apiRuntime.state.meta.recordTombstones.length, 1, 'API 删除（recycle）应写墓碑');
 apiRes = apiJsonReq('POST', '/api/records/delete', '', { id: apiId1 });
 assert.strictEqual(apiRes.ok, false);
 assert.strictEqual(apiRes.status, 404);
@@ -1747,3 +1858,311 @@ assert(html.includes('pdf.numPages > IMPORT_LIMITS.MAX_PDF_PAGES'), 'PDF 页数�
 assert(html.includes('textItemTotal > IMPORT_LIMITS.MAX_PDF_TEXT_ITEMS'), 'PDF 文本项上限未接入');
 assert(html.includes('Number(file.size) > IMPORT_LIMITS.MAX_IMPORT_FILE_BYTES'), 'Excel/CSV/PDF 入口文件大小上限未接入');
 console.log('HTML review top5 checks passed');
+
+// 12. 审查 Top5 第2/3项 + 隔离副本：冲突裁决、墓碑、预览 dryRun、AA/API 已在上文覆盖
+// 12.1 sanitizeImportedRecord 的 updatedAt：有效值保留，缺失用 createdAt 原始值，都缺失为 0（不用 Date.now 冒充）
+const san1 = backupSandbox.sanitizeImportedRecord({ id: 'x1', type: 'expense', amount: 100, cat: 'other', date: '2026-12-01', createdAt: 1700000000000 });
+assert.strictEqual(san1.updatedAt, 1700000000000);
+const san2 = backupSandbox.sanitizeImportedRecord({ id: 'x2', type: 'expense', amount: 100, cat: 'other', date: '2026-12-01', createdAt: 1700000000000, updatedAt: 1800000000000 });
+assert.strictEqual(san2.updatedAt, 1800000000000);
+assert.strictEqual(san2.createdAt, 1700000000000);
+const san3 = backupSandbox.sanitizeImportedRecord({ id: 'x3', type: 'expense', amount: 100, cat: 'other', date: '2026-12-01' });
+assert.strictEqual(san3.updatedAt, 0, 'createdAt/updatedAt 都缺失时 updatedAt 应为 0');
+assert.strictEqual(backupSandbox.recordUpdatedAt(san3), 0, '未知更新时间不应被默认 createdAt 冒充');
+const san4 = backupSandbox.sanitizeImportedRecord({ id: 'x4', type: 'expense', amount: 100, cat: 'other', date: '2026-12-01', createdAt: 1700000000000, updatedAt: 'bad' });
+assert.strictEqual(san4.updatedAt, 1700000000000);
+assert.strictEqual(backupSandbox.recordUpdatedAt({ createdAt: 1700000000000 }), 1700000000000, '旧记录无 updatedAt 时用 createdAt');
+assert.strictEqual(backupSandbox.recordUpdatedAt({}), 0);
+
+// 12.2 mergeRecordsArray 裁决矩阵：新替换 / 旧跳过 / 相等不同冲突保留本地 / 相等相同幂等
+const adjArr = [{ id: 'r1', type: 'expense', amount: 100, cat: 'other', date: '2026-12-01', time: '12:00', note: '本地', createdAt: 1700000000000, updatedAt: 1700000000000 }];
+let adj = backupSandbox.mergeRecordsArray(adjArr, [{ id: 'r1', type: 'expense', amount: 200, cat: 'other', date: '2026-12-01', note: '新版', createdAt: 1700000000000, updatedAt: 1800000000000 }]);
+assert.strictEqual(adj.updated, 1);
+assert.strictEqual(adjArr[0].amount, 200);
+assert.strictEqual(adjArr[0].updatedAt, 1800000000000, '合并替换应保留来路 updatedAt，不打 now');
+adj = backupSandbox.mergeRecordsArray(adjArr, [{ id: 'r1', type: 'expense', amount: 300, cat: 'other', date: '2026-12-01', note: '旧版', createdAt: 1700000000000, updatedAt: 1600000000000 }]);
+assert.strictEqual(adj.skippedStale, 1);
+assert.strictEqual(adjArr[0].amount, 200, '来路旧版本不应覆盖本地');
+adj = backupSandbox.mergeRecordsArray(adjArr, [{ id: 'r1', type: 'expense', amount: 400, cat: 'other', date: '2026-12-01', note: '冲突', createdAt: 1700000000000, updatedAt: 1800000000000 }]);
+assert.strictEqual(adj.conflicts, 1);
+assert.strictEqual(adjArr[0].amount, 200, '时间相等但内容不同应保留本地');
+adj = backupSandbox.mergeRecordsArray(adjArr, [{ id: 'r1', type: 'expense', amount: 200, cat: 'other', date: '2026-12-01', note: '新版', createdAt: 1700000000000, updatedAt: 1800000000000 }]);
+assert.strictEqual(adj.unchanged, 1);
+assert.strictEqual(adj.updated, 0);
+const unknownArr = [{ id: 'u1', type: 'expense', amount: 100, cat: 'other', date: '2026-12-01', time: '12:00', note: '' }];
+adj = backupSandbox.mergeRecordsArray(unknownArr, [{ id: 'u1', type: 'expense', amount: 200, cat: 'other', date: '2026-12-01' }]);
+assert.strictEqual(adj.conflicts, 1, '双方时间未知且内容不同应冲突保留本地');
+assert.strictEqual(unknownArr[0].amount, 100);
+adj = backupSandbox.mergeRecordsArray(unknownArr, [{ id: 'u1', type: 'expense', amount: 100, cat: 'other', date: '2026-12-01' }]);
+assert.strictEqual(adj.unchanged, 1, '双方时间未知且内容相同应幂等跳过');
+
+// 12.3 墓碑：压制新增、删除本地已有并合成回收站、记录更新则删墓碑
+const tombMeta = { recordTombstones: [{ id: 'gone', deletedAt: 1800000000000, ledgerId: 'l_daily' }], deletedRecords: [] };
+const tombArr = [];
+let tombRes = backupSandbox.mergeRecordsArray(tombArr, [{ id: 'gone', type: 'expense', amount: 100, cat: 'other', date: '2026-12-01', updatedAt: 1700000000000 }], { meta: tombMeta, ledgerId: 'l_daily' });
+assert.strictEqual(tombRes.skippedTombstone, 1);
+assert.strictEqual(tombArr.length, 0, '墓碑应压制旧备份复活');
+tombRes = backupSandbox.mergeRecordsArray(tombArr, [{ id: 'gone', type: 'expense', amount: 100, cat: 'other', date: '2026-12-01', updatedAt: 1900000000000 }], { meta: tombMeta, ledgerId: 'l_daily' });
+assert.strictEqual(tombRes.added, 1, '删除后更新的记录应能恢复');
+assert.strictEqual(tombMeta.recordTombstones.length, 0, '记录更新应删除墓碑');
+const victimMeta = { recordTombstones: [{ id: 'victim', deletedAt: 1800000000000, ledgerId: 'l_daily' }], deletedRecords: [] };
+const victimArr = [{ id: 'victim', type: 'expense', amount: 500, cat: 'other', date: '2026-12-01', time: '12:00', note: '待删', createdAt: 1700000000000, updatedAt: 1700000000000 }];
+tombRes = backupSandbox.mergeRecordsArray(victimArr, [], { meta: victimMeta, ledgerId: 'l_daily' });
+assert.strictEqual(tombRes.deleted, 1);
+assert.strictEqual(victimArr.length, 0, '来路墓碑应移除本地已有记录');
+assert.strictEqual(victimMeta.deletedRecords.length, 1, '墓碑删除应合成回收站条目');
+assert.strictEqual(victimMeta.deletedRecords[0].record.id, 'victim');
+tombRes = backupSandbox.mergeRecordsArray(victimArr, [{ id: 'victim', type: 'expense', amount: 500, cat: 'other', date: '2026-12-01', updatedAt: 1900000000000 }], { meta: victimMeta, ledgerId: 'l_daily' });
+assert.strictEqual(tombRes.added, 1);
+assert.strictEqual(victimMeta.recordTombstones.length, 0);
+assert.strictEqual(victimMeta.deletedRecords.length, 0, '记录恢复后回收站条目应移除');
+// 墓碑清洗：同 ID 取最大 deletedAt，上限 2000
+const cleanedTombs = backupSandbox.sanitizeRecordTombstonesValue([
+  { id: 'a', deletedAt: 1700000000000 }, { id: 'a', deletedAt: 1800000000000 },
+  { id: 'bad id', deletedAt: 1800000000000 }, { id: 'b', deletedAt: 0 }
+]);
+assert.deepStrictEqual(plain(cleanedTombs), [{ id: 'a', deletedAt: 1800000000000, ledgerId: '' }]);
+
+// 12.4 mergeBackupObject dryRun：返回统计但不 save/render/toast 且状态不变
+resetBackupState();
+backupSandbox.state.records.push({ id: 'keep_dry', type: 'expense', amount: 100, cat: 'other', date: '2026-12-01', time: '12:00', note: '本地', createdAt: 1700000000000, updatedAt: 1700000000000 });
+vm.runInContext('syncActiveLedgerSnapshot();', backupSandbox);
+const beforeDry = snapshotState();
+backupSandbox.saveCalls = []; backupSandbox.renderCalls = 0; backupSandbox.toasts = []; backupSandbox.closeCalls = 0;
+const dryStats = backupSandbox.mergeBackupObject({
+  ledgers: [{ id: 'l_daily', name: '日常账本', records: [
+    { id: 'new_dry', type: 'expense', amount: 200, cat: 'other', date: '2026-12-02', updatedAt: 1800000000000 },
+    { id: 'keep_dry', type: 'expense', amount: 999, cat: 'other', date: '2026-12-01', updatedAt: 1600000000000 }
+  ], meta: {} }],
+  activeLedgerId: 'l_daily'
+}, { dryRun: true });
+assert.strictEqual(dryStats.added, 1);
+assert.strictEqual(dryStats.skippedStale, 1);
+assert.deepStrictEqual(snapshotState(), beforeDry, 'dryRun 不应改变状态');
+assert.strictEqual(backupSandbox.saveCalls.length, 0, 'dryRun 不应 save');
+assert.strictEqual(backupSandbox.renderCalls, 0, 'dryRun 不应 render');
+assert.strictEqual(backupSandbox.toasts.length, 0, 'dryRun 不应 toast');
+assert.strictEqual(backupSandbox.closeCalls, 0, 'dryRun 不应关工具页');
+
+// 12.5 墓碑防复活全链路：deletedRecords 派生墓碑 → 旧备份压制 → 更新版本恢复
+resetBackupState();
+backupSandbox.mergeBackupObject({
+  ledgers: [{ id: 'l_daily', name: '日常账本', records: [
+    { id: 'rec_keep', type: 'expense', amount: 100, cat: 'other', date: '2026-12-01', updatedAt: 1700000000000 }
+  ], meta: { deletedRecords: [{ id: 'rec_gone', deletedAt: 1800000000000, ledgerId: 'l_daily', record: { id: 'rec_gone', type: 'expense', amount: 500, cat: 'other', date: '2026-12-01', updatedAt: 1700000000000 } }] } }],
+  activeLedgerId: 'l_daily'
+});
+assert.strictEqual(backupSandbox.state.records.length, 1);
+assert(backupSandbox.state.meta.recordTombstones.some(function(t){ return t.id === 'rec_gone'; }), 'deletedRecords 应派生墓碑');
+const resurrectRes = backupSandbox.mergeBackupObject({
+  ledgers: [{ id: 'l_daily', name: '日常账本', records: [
+    { id: 'rec_gone', type: 'expense', amount: 500, cat: 'other', date: '2026-12-01', updatedAt: 1700000000000 }
+  ], meta: {} }],
+  activeLedgerId: 'l_daily'
+});
+assert.strictEqual(resurrectRes.skippedTombstone, 1);
+assert.strictEqual(backupSandbox.state.records.some(function(r){ return r.id === 'rec_gone'; }), false, '旧备份不应复活已删记录');
+const restoredRes = backupSandbox.mergeBackupObject({
+  ledgers: [{ id: 'l_daily', name: '日常账本', records: [
+    { id: 'rec_gone', type: 'expense', amount: 600, cat: 'other', date: '2026-12-01', updatedAt: 1900000000000 }
+  ], meta: {} }],
+  activeLedgerId: 'l_daily'
+});
+assert.strictEqual(restoredRes.added, 1);
+assert(backupSandbox.state.records.some(function(r){ return r.id === 'rec_gone' && r.amount === 600; }));
+assert.strictEqual(backupSandbox.state.meta.recordTombstones.some(function(t){ return t.id === 'rec_gone'; }), false);
+
+// 12.6 账本级墓碑低成本子集：旧备份不重建已删账本，新备份可以
+resetBackupState();
+backupSandbox.state.deletedLedgers = [{ id: 'l_gone', deletedAt: 1800000000000, ledger: { id: 'l_gone', name: '已删账本', records: [], meta: {} } }];
+const ledgerSkipRes = backupSandbox.mergeBackupObject({
+  exportedAt: new Date(1700000000000).toISOString(),
+  ledgers: [{ id: 'l_gone', name: '旧账本', records: [{ id: 'x1', type: 'expense', amount: 100, cat: 'other', date: '2026-12-01' }], meta: {} }],
+  activeLedgerId: 'l_gone'
+});
+assert.strictEqual(ledgerSkipRes.skippedLedgers, 1);
+assert.strictEqual(backupSandbox.state.ledgers.some(function(l){ return l.id === 'l_gone'; }), false, '导出早于删除的备份不应重建账本');
+backupSandbox.mergeBackupObject({
+  exportedAt: new Date(1900000000000).toISOString(),
+  ledgers: [{ id: 'l_gone', name: '新账本', records: [{ id: 'x1', type: 'expense', amount: 100, cat: 'other', date: '2026-12-01' }], meta: {} }],
+  activeLedgerId: 'l_gone'
+});
+assert(backupSandbox.state.ledgers.some(function(l){ return l.id === 'l_gone'; }), '导出晚于删除的备份应可重建账本');
+
+// 12.7 旧版单账本导入：顶层 recordTombstones 生效且先 meta 后 records
+resetBackupState();
+const legacyTombRes = backupSandbox.mergeBackupObject({
+  records: [{ id: 'leg_gone', type: 'expense', amount: 100, cat: 'other', date: '2026-12-01', updatedAt: 1700000000000 }],
+  recordTombstones: [{ id: 'leg_gone', deletedAt: 1800000000000, ledgerId: 'l_daily' }]
+});
+assert.strictEqual(legacyTombRes.skippedTombstone, 1);
+assert.strictEqual(backupSandbox.state.records.length, 0);
+assert(backupSandbox.state.meta.recordTombstones.some(function(t){ return t.id === 'leg_gone'; }));
+
+// 12.8 预览确认文案：明文警告 + 合并不是清空 + 计数；取消不合并
+vm.runInContext([extractFunction(appScript, 'previewAndConfirmMerge')].join('\n'), backupSandbox);
+resetBackupState();
+let previewMsg = '';
+backupSandbox.confirm = function(msg){ previewMsg = String(msg); return false; };
+const beforePreview = snapshotState();
+assert.strictEqual(backupSandbox.previewAndConfirmMerge({
+  records: [{ id: 'p1', type: 'expense', amount: 100, cat: 'other', date: '2026-12-01', updatedAt: 1800000000000 }]
+}, { plain: true }), null);
+assert(previewMsg.includes('未加密的明文备份'), '明文预览应有未加密警告');
+assert(previewMsg.includes('这是合并，不是清空'), '预览应说清是合并不是清空');
+assert(previewMsg.includes('新增 1 条') && previewMsg.includes('更新 0 条') && previewMsg.includes('跳过 0 条') && previewMsg.includes('删除 0 条'));
+assert.deepStrictEqual(snapshotState(), beforePreview, '预览取消不应改变状态');
+backupSandbox.confirm = function(){ return true; };
+assert.strictEqual(backupSandbox.previewAndConfirmMerge({
+  records: [{ id: 'p1', type: 'expense', amount: 100, cat: 'other', date: '2026-12-01', updatedAt: 1800000000000 }]
+}, { plain: false }).added, 1);
+
+// 12.9 隔离副本：prune 保留最近 3 份、quarantine 后自动 prune
+function mockLocalStorage(store) {
+  return {
+    get length(){ return store.size; },
+    key: function(i){ return Array.from(store.keys())[i] || null; },
+    getItem: function(k){ return store.has(k) ? store.get(k) : null; },
+    setItem: function(k, v){ store.set(k, String(v)); },
+    removeItem: function(k){ store.delete(k); }
+  };
+}
+const pruneStore = new Map();
+[1000, 2000, 3000, 4000, 5000].forEach(function(ts){ pruneStore.set('lizi_ledger_corrupt_' + ts, 'raw' + ts); });
+pruneStore.set('other_key', 'keep');
+backupSandbox.localStorage = mockLocalStorage(pruneStore);
+assert.deepStrictEqual(plain(backupSandbox.pruneCorruptQuarantine(3)),
+  ['lizi_ledger_corrupt_5000', 'lizi_ledger_corrupt_4000', 'lizi_ledger_corrupt_3000']);
+assert.strictEqual(pruneStore.has('lizi_ledger_corrupt_1000'), false);
+assert.strictEqual(pruneStore.get('other_key'), 'keep');
+const newQuarantineKey = backupSandbox.quarantineCorruptState('fresh-raw');
+assert(newQuarantineKey.indexOf('lizi_ledger_corrupt_') === 0);
+assert.strictEqual(backupSandbox.listCorruptQuarantineKeys().length, 3, 'quarantine 成功后应 prune 到 3 份');
+assert.strictEqual(pruneStore.get(newQuarantineKey), 'fresh-raw');
+
+// 12.10 getItem 抛错：readFailed 阻断 save
+backupSandbox.localStorage = {
+  getItem: function(){ throw new Error('read fail'); },
+  setItem: function(){}
+};
+vm.runInContext('corruptStateNotice = null;', backupSandbox);
+backupSandbox.state = backupSandbox.loadState();
+assert.strictEqual(backupSandbox.corruptStateNotice.readFailed, true);
+assert.strictEqual(backupSandbox.corruptStateNotice.quarantined, false);
+backupSandbox.toasts = [];
+assert.strictEqual(backupSandbox.realSave(), false, 'readFailed 时应阻断 save');
+assert(backupSandbox.toasts.some(function(t){ return t.includes('读取失败') && t.includes('已暂停保存'); }));
+
+// 12.11 部分损坏：dropped>0 时隔离原始数据 + 提示信息，完好记录保留
+const partialRaw = JSON.stringify({
+  version: 4, activeLedgerId: 'l_a',
+  ledgers: [{ id: 'l_a', name: 'A', icon: '🏠', template: 'daily', budget: 0, meta: {}, records: [
+    { id: 'ok1', type: 'expense', amount: 100, cat: 'other', date: '2026-12-01' },
+    { id: 'bad1' },
+    null
+  ] }]
+});
+const partialStore = new Map([['lizi_ledger_v1', partialRaw]]);
+backupSandbox.localStorage = mockLocalStorage(partialStore);
+vm.runInContext('corruptStateNotice = null;', backupSandbox);
+const partialState = backupSandbox.loadState();
+assert.strictEqual(partialState.records.length, 1);
+assert.strictEqual(backupSandbox.corruptStateNotice.partial, true);
+assert.strictEqual(backupSandbox.corruptStateNotice.dropped, 2);
+assert.strictEqual(backupSandbox.corruptStateNotice.quarantined, true);
+assert.strictEqual(partialStore.get(backupSandbox.corruptStateNotice.key), partialRaw, '部分损坏应隔离原始数据');
+vm.runInContext('corruptStateNotice = null;', backupSandbox);
+
+// 12.12 其余打戳路径：OCR / 周期 / 互转合并 / 去重 / AA 清除 / 回收站恢复
+const stampSandbox = {};
+vm.createContext(stampSandbox);
+vm.runInContext([
+  extractConst(appScript, 'own'),
+  extractConst(appScript, 'uid'),
+  extractConst(appScript, 'isPayId'),
+  extractConst(appScript, 'SAFE_ID_RE'),
+  extractFunction(appScript, 'validRecordTs'),
+  extractFunction(appScript, 'recordUpdatedAt'),
+  extractFunction(appScript, 'touchRecord'),
+  extractFunction(appScript, 'normImportId'),
+  extractFunction(appScript, 'sanitizeRecordTombstoneItem'),
+  extractFunction(appScript, 'sanitizeRecordTombstonesValue'),
+  extractFunction(appScript, 'addRecordTombstone'),
+  extractFunction(appScript, 'removeRecordTombstone'),
+  'const PAY_MAP = { wechat:{}, alipay:{}, bankcard:{}, cash:{}, other:{} };',
+  extractFunction(appScript, 'deepClone'),
+  extractFunction(appScript, 'buildOcrRecordFromDraft'),
+  extractFunction(appScript, 'recurringRecord'),
+  extractFunction(appScript, 'mergeRecordAsTransfer'),
+  extractFunction(appScript, 'dupRemove'),
+  extractFunction(appScript, 'aaClearSplit'),
+  extractFunction(appScript, 'recycleLedgerId'),
+  extractFunction(appScript, 'recycleRecordById'),
+  extractFunction(appScript, 'restoreDeletedRecord'),
+  extractFunction(appScript, 'restoreStateSnapshot')
+].join('\n'), stampSandbox);
+stampSandbox.catExists = function(){ return true; };
+stampSandbox.ymd = function(){ return '2026-12-28'; };
+stampSandbox.hm = function(){ return '12:00'; };
+stampSandbox.recFingerprint = function(){ return 'fp'; };
+stampSandbox.sameCard = function(a, b){ return String(a || '').trim() === String(b || '').trim(); };
+stampSandbox.save = function(){ return !stampSandbox.failSave; };
+stampSandbox.render = function(){};
+stampSandbox.renderToolPage = function(){};
+stampSandbox.toast = function(){};
+stampSandbox.failSave = false;
+const ocrRec = stampSandbox.buildOcrRecordFromDraft({ type: 'expense', amount: '12.5', date: '2026-12-01', time: '12:00', note: 'x', pay: 'wechat', payAcct: '', cat: 'food' });
+assert(ocrRec.updatedAt > 0 && ocrRec.updatedAt === ocrRec.createdAt, 'OCR 入账应打 updatedAt');
+const recRec = stampSandbox.recurringRecord({ id: 'rc1', type: 'expense', amount: 100, cat: 'other', note: '', pay: 'wechat', payAcct: '' }, '2026-12-01');
+assert(recRec.updatedAt > 0 && recRec.updatedAt === recRec.createdAt, '周期记账应打 updatedAt');
+const xferM = { id: 'm1', type: 'income', amount: 100, date: '2026-12-01', time: '12:00', note: '', payAcct: '卡B', updatedAt: 1700000000000 };
+assert.strictEqual(stampSandbox.mergeRecordAsTransfer(xferM, { type: 'expense', payAcct: '卡A', time: '12:00', extId: 'b:1', source: 'bank' }), true);
+assert(xferM.updatedAt > 1700000000000, '互转合并应打 updatedAt');
+// dupRemove：保留记录有变更才打戳，被删写墓碑
+stampSandbox.state = { activeLedgerId: 'l_daily', records: [
+  { id: 'keep1', type: 'expense', amount: 100, date: '2026-12-01', note: '', extId: 'h:1', updatedAt: 1700000000000 },
+  { id: 'dup1', type: 'expense', amount: 100, date: '2026-12-01', note: '补备注', extId: 'x:order1', updatedAt: 1700000000000 }
+], meta: {}, ledgers: [] };
+assert.strictEqual(stampSandbox.dupRemove(['dup1'], 'keep1'), 1);
+assert(stampSandbox.state.records[0].updatedAt > 1700000000000, 'dupRemove 保留记录有变更应打戳');
+assert.strictEqual(stampSandbox.state.meta.recordTombstones.length, 1);
+assert.strictEqual(stampSandbox.state.meta.recordTombstones[0].id, 'dup1');
+stampSandbox.state.records.push({ id: 'dup2', type: 'expense', amount: 100, date: '2026-12-01', note: '已有', extId: 'h:2', updatedAt: 1700000000000 });
+stampSandbox.state.records[0].updatedAt = 1700000000000;
+assert.strictEqual(stampSandbox.dupRemove(['dup2'], 'keep1'), 1);
+assert.strictEqual(stampSandbox.state.records[0].updatedAt, 1700000000000, 'dupRemove 保留记录无变更不应打戳');
+// aaClearSplit 打戳 + 保存失败回滚
+stampSandbox.state.records = [{ id: 'aa1', type: 'expense', amount: 100, date: '2026-12-01', updatedAt: 1700000000000, split: { payer: 'me', participants: ['me'], mode: 'equal' } }];
+stampSandbox.failSave = true;
+assert.strictEqual(stampSandbox.aaClearSplit('aa1'), false);
+assert.strictEqual(stampSandbox.state.records[0].updatedAt, 1700000000000, 'aaClearSplit 保存失败应回滚 updatedAt');
+assert(stampSandbox.state.records[0].split, 'aaClearSplit 保存失败应回滚 split');
+stampSandbox.failSave = false;
+assert.strictEqual(stampSandbox.aaClearSplit('aa1'), true);
+assert(stampSandbox.state.records[0].updatedAt > 1700000000000, 'aaClearSplit 应打 updatedAt');
+// recycle 写墓碑 → restore 移除墓碑并打戳
+stampSandbox.state = { activeLedgerId: 'l_daily', records: [
+  { id: 'cyc1', type: 'expense', amount: 100, date: '2026-12-01', time: '12:00', note: '循环', updatedAt: 1700000000000 }
+], meta: { deletedRecords: [] }, ledgers: [] };
+assert.strictEqual(stampSandbox.recycleRecordById('cyc1'), true);
+assert.strictEqual(stampSandbox.state.meta.recordTombstones.length, 1, 'recycle 应写墓碑');
+assert.strictEqual(stampSandbox.restoreDeletedRecord('cyc1'), true);
+assert.strictEqual(stampSandbox.state.records.length, 1);
+assert(stampSandbox.state.records[0].updatedAt > 1700000000000, 'restore 应打 updatedAt');
+assert.strictEqual(stampSandbox.state.meta.recordTombstones.length, 0, 'restore 应移除墓碑');
+
+// 12.13 入口接线静态检查：三入口预览、WebDAV 低风险检查/取消、隔离副本节
+assert(html.includes('previewAndConfirmMerge(d, { plain: true })'), '本地明文/隔离恢复应走预览确认');
+assert(html.includes('previewAndConfirmMerge(d, { plain: false })'), '本地加密应走预览确认');
+assert(html.includes('previewAndConfirmMerge(d, { plain: wasPlain })'), 'WebDAV 应按明文/加密走预览确认');
+assert(html.includes('已取消导入，加密备份仍保留'), '加密导入取消不应丢 pendingEncryptedBackup');
+assert(html.includes('remoteExportedAt > lastSyncAt'), 'WebDAV 上传前应比较远端 exportedAt 与 lastSyncAt');
+assert(html.includes('无法用当前备份密码解密/解析，继续上传将覆盖它'), 'WebDAV 远端无法解密时应确认覆盖');
+assert(html.includes('已取消上传，未覆盖云端备份'));
+assert(html.includes('已取消恢复，未合并云端备份'), 'WebDAV 恢复取消应设状态文案');
+assert(html.includes('lastSyncAt: Date.now()'), 'WebDAV 恢复成功应更新 lastSyncAt');
+assert(html.includes('state.meta.webdav.lastSyncAt = Date.now()'), 'WebDAV 上传成功应更新 lastSyncAt');
+assert(html.includes('data-action="quarantine-export"') && html.includes('data-action="quarantine-restore"') && html.includes('data-action="quarantine-delete"'), '备份工具页应有隔离副本导出/恢复/删除入口');
+assert(html.includes('包含全部账本与敏感信息'), '隔离副本导出应警告含敏感信息');
+assert((html.match(/touchRecord\(rec, rec\.createdAt\)/g) || []).length >= 6, '新增类路径（手动/OCR/Excel/银行/API）应打戳');
+console.log('HTML conflict/tombstone/quarantine checks passed');
