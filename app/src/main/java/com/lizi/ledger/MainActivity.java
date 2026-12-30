@@ -34,6 +34,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 import android.widget.Toast;
 
 import org.json.JSONObject;
@@ -52,6 +53,7 @@ import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Locale;
@@ -85,6 +87,7 @@ public class MainActivity extends Activity {
     private static final int MAX_AI_API_KEY_CHARS = 4096;
     private static final String KEY_UI_THEME_DARK = "ui_theme_dark";
     private static final String KEY_CLOUD_CUSTOM_HOST = "cloud_custom_host";
+    private static final String KEY_CLOUD_APPROVED_HOSTS = "cloud_approved_hosts";
     private static final String KEY_WEBDAV_HOST = "webdav_host";
     private static final String KEY_WIDGET_SUMMARY = "widget_summary";
     private static final String ENC_PREFIX = "LIZI-ENC1:";
@@ -115,6 +118,7 @@ public class MainActivity extends Activity {
             new HashSet<>(Arrays.asList("aip.baidubce.com", "ocr.tencentcloudapi.com")));
 
     private WebView webView;
+    private View rootView;
     private volatile boolean systemDarkMode = false;
     private ValueCallback<Uri[]> fileCallback;
     private Uri cameraUri;
@@ -162,11 +166,17 @@ public class MainActivity extends Activity {
         win.setNavigationBarColor(initialBg);
         win.setNavigationBarContrastEnforced(false);
 
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(initialBg);
+        rootView = root;
         webView = new WebView(this);
         webView.setBackgroundColor(initialBg);
+        root.addView(webView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            // Android 15（targetSdk 35）默认强制 edge-to-edge：内容绘制到状态栏/导航栏/刘海下方，
-            // 用 WindowInsets 给 WebView 留出安全内边距，并在软键盘弹出时缩进底部避免输入框被遮挡。
+            // Android 15（targetSdk 35）默认强制 edge-to-edge：内容绘制到状态栏/导航栏/刘海下方。
+            // WebView 会忽略自身 padding，因此由外层 FrameLayout 承担 WindowInsets 内边距，
+            // 并在软键盘弹出时缩进底部避免输入框被遮挡。
             win.setDecorFitsSystemWindows(false);
             WindowInsetsController controller = win.getInsetsController();
             if (controller != null) {
@@ -174,7 +184,7 @@ public class MainActivity extends Activity {
                         | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
                 controller.setSystemBarsAppearance(initialDark ? 0 : lightBars, lightBars);
             }
-            webView.setOnApplyWindowInsetsListener((v, insets) -> {
+            root.setOnApplyWindowInsetsListener((v, insets) -> {
                 Insets bars = insets.getInsets(
                         WindowInsets.Type.systemBars()
                                 | WindowInsets.Type.displayCutout()
@@ -249,7 +259,7 @@ public class MainActivity extends Activity {
         });
 
         webView.addJavascriptInterface(new Bridge(), "LizhiNative");
-        setContentView(webView);
+        setContentView(root);
         webView.loadUrl(ASSET_URL);
     }
 
@@ -551,6 +561,53 @@ public class MainActivity extends Activity {
         return h;
     }
 
+    static String mergeApprovedCloudHosts(String rawList, String rawHost) {
+        List<String> out = new ArrayList<>();
+        if (rawList != null) {
+            for (String part : rawList.split(",")) {
+                String n = normalizeHost(part);
+                if (!n.isEmpty() && !out.contains(n)) out.add(n);
+            }
+        }
+        String host = normalizeHost(rawHost);
+        if (!host.isEmpty() && !out.contains(host)) out.add(host);
+        while (out.size() > 16) out.remove(0);
+        StringBuilder sb = new StringBuilder();
+        for (String h : out) {
+            if (sb.length() > 0) sb.append(',');
+            sb.append(h);
+        }
+        return sb.toString();
+    }
+
+    static boolean isApprovedCloudHostList(String rawList, String rawHost) {
+        String host = normalizeHost(rawHost);
+        if (host.isEmpty() || rawList == null) return false;
+        for (String part : rawList.split(",")) {
+            if (host.equals(normalizeHost(part))) return true;
+        }
+        return false;
+    }
+
+    private boolean isCloudHostApproved(String host) {
+        String h = normalizeHost(host);
+        if (h.isEmpty()) return false;
+        SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+        if (h.equals(sp.getString(KEY_CLOUD_CUSTOM_HOST, ""))) return true;
+        return isApprovedCloudHostList(sp.getString(KEY_CLOUD_APPROVED_HOSTS, ""), h);
+    }
+
+    private void rememberApprovedCloudHost(String host) {
+        String h = normalizeHost(host);
+        if (h.isEmpty()) return;
+        SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String list = sp.getString(KEY_CLOUD_APPROVED_HOSTS, "");
+        list = mergeApprovedCloudHosts(list, sp.getString(KEY_CLOUD_CUSTOM_HOST, ""));
+        list = mergeApprovedCloudHosts(list, h);
+        sp.edit().putString(KEY_CLOUD_APPROVED_HOSTS, list)
+                .putString(KEY_CLOUD_CUSTOM_HOST, h).apply();
+    }
+
     static boolean isValidAiApiKey(String raw) {
         if (raw == null) return false;
         String key = raw.trim();
@@ -670,9 +727,8 @@ public class MainActivity extends Activity {
             if (host.isEmpty()) return cloudError("云端接口地址格式不正确");
             if (url.getPort() != -1 && url.getPort() != 443) return cloudError("仅支持 HTTPS 默认端口");
             if (url.getUserInfo() != null) return cloudError("云端接口地址格式不正确");
-            if (!FIXED_CLOUD_HOSTS.contains(host)) {
-                String approved = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_CLOUD_CUSTOM_HOST, "");
-                if (!host.equals(approved)) return cloudError("未允许访问该云端地址");
+            if (!FIXED_CLOUD_HOSTS.contains(host) && !isCloudHostApproved(host)) {
+                return cloudError("未允许访问该云端地址");
             }
             String m = (method == null ? "GET" : method.trim().toUpperCase(Locale.US));
             if (!m.equals("GET") && !m.equals("POST")) return cloudError("不支持的请求方式");
@@ -1007,6 +1063,7 @@ public class MainActivity extends Activity {
             win.setStatusBarColor(barColor);
             win.setNavigationBarColor(barColor);
             if (webView != null) webView.setBackgroundColor(barColor);
+            if (rootView != null) rootView.setBackgroundColor(barColor);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 WindowInsetsController controller = win.getInsetsController();
                 if (controller != null) {
@@ -1141,6 +1198,7 @@ public class MainActivity extends Activity {
             if (FIXED_CLOUD_HOSTS.contains(host)) return true;
             SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
             if (host.equals(sp.getString(KEY_CLOUD_CUSTOM_HOST, ""))) return true;
+            if (isApprovedCloudHostList(sp.getString(KEY_CLOUD_APPROVED_HOSTS, ""), host)) return true;
             if (isFinishing() || isDestroyed()) return false;
             final boolean[] result = {false};
             final CountDownLatch latch = new CountDownLatch(1);
@@ -1170,7 +1228,7 @@ public class MainActivity extends Activity {
                 }
             });
             try { latch.await(90, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
-            if (result[0]) sp.edit().putString(KEY_CLOUD_CUSTOM_HOST, host).apply();
+            if (result[0]) rememberApprovedCloudHost(host);
             return result[0];
         }
 

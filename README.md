@@ -1,6 +1,6 @@
 # 栗子记账 LiziLedger
 
-本地离线优先的 Android 记账应用。当前源码版本：**v1.11.2 / versionCode 32**。
+本地离线优先的 Android 记账应用。当前源码版本：**v1.12.0 / versionCode 33**。
 
 ## 功能
 
@@ -21,6 +21,7 @@
 - 全部流水按月查看，并可按全部/支出/收入/转账筛选
 - 账单图片识别：单张、相册批量多选、连续拍照批量识别；内置 Tesseract 离线中文 OCR
 - 批量核对、疑似重复提示与一键入账；可选云端 OCR（百度 / 腾讯 / 自定义 HTTPS 接口）
+- **AI 视觉识别（可选）**：兼容 OpenAI `/chat/completions` 格式的视觉模型接口，可配置 API Base URL、Model 与 API Key；API Key 使用 Android Keystore AES-256/GCM 加密保存，不进入账本状态或导出备份；识别结果页手动点「AI 重新识别」，先与原结果逐项对比，用户确认后才替换
 - 微信、支付宝表格与银行流水导入
 - JSON 备份恢复；支持导入 .xlsx / .csv 账单表格与文字版银行 PDF 流水（不提供 CSV 导出）
 
@@ -32,8 +33,9 @@
 
 ## 权限与隐私
 
-- 申请权限：`INTERNET` 用于用户主动触发的可选云端 OCR、WebDAV 同步和在线汇率同步；`POST_NOTIFICATIONS` 用于预算、周期账与每日记账等本地提醒；`RECEIVE_BOOT_COMPLETED` 用于开机后恢复未来提醒；`SCHEDULE_EXACT_ALARM` 用于尽量准时触发本地提醒（系统未授权时退回非精确提醒，不会导致应用不可用）。记账数据默认保存在本机，汇率同步只获取汇率数据，不上传账单。
+- 申请权限：`INTERNET` 用于用户主动触发的可选云端 OCR、AI 视觉识别、WebDAV 同步和在线汇率同步；`POST_NOTIFICATIONS` 用于预算、周期账与每日记账等本地提醒；`RECEIVE_BOOT_COMPLETED` 用于开机后恢复未来提醒；`SCHEDULE_EXACT_ALARM` 用于尽量准时触发本地提醒（系统未授权时退回非精确提醒，不会导致应用不可用）。记账数据默认保存在本机，汇率同步只获取汇率数据，不上传账单。
 - 离线 OCR 使用内置 Tesseract 资源在本机运行；图片仅来自用户主动选择的相册/文件或相机。
+- AI 视觉识别默认关闭且不会自动调用；仅在用户手动点击「AI 重新识别」时，才把当前截图发送到用户配置的 HTTPS 接口；API Key 通过 Android Keystore 加密保存在本机，不写入账本状态、localStorage 或导出备份；首次访问新的接口主机会弹窗确认，并记住已批准的主机。
 - WebView 仅加载应用内置页面，禁用 `file://` 跨域与明文 HTTP，并拦截外部页面跳转。
 - 系统备份关闭（`allowBackup="false"`），应用数据不参与系统云备份或设备迁移。
 - 无广告 SDK、无统计 SDK、无第三方 Gradle 依赖。
@@ -45,6 +47,7 @@
 - 汇率自动同步依赖网络与可用的数据源；网络不可用或所有来源失败时，应继续使用已有汇率，不影响本地记账。
 - 仅支持本地记账，不提供应用自有云同步或多设备同步；WebDAV 同步由用户自行配置。
 - 云端 OCR 需要用户自行配置服务商凭证，并通过 HTTPS 访问；相关费用与隐私条款由用户与所选服务商约定。
+- AI 视觉识别需要用户自行配置兼容 OpenAI 格式的 HTTPS 接口、模型与 API Key；识别结果仍需用户核对确认，接口费用与隐私条款由用户与所选服务商约定。
 - 仓库不附带真实界面截图，避免公开个人账单信息。
 
 ## 源码布局
@@ -55,7 +58,7 @@
 - `app/src/main/res/`：Android 资源
 - `app/src/main/AndroidManifest.xml`：清单文件（SDK 版本与版本号由 Gradle 统一管理）
 - `app/src/test/`：JUnit 单元测试
-- `scripts/verify_sources.py`、`scripts/verify_html_logic.js`：源码完整性、HTML 金额解析/导入及关键业务逻辑校验脚本
+- `scripts/verify_sources.py`、`scripts/verify_html_logic.js`、`scripts/verify_ai_ocr.js`：源码完整性、HTML 金额解析/导入及 AI 识别关键业务逻辑校验脚本
 - `app/build.gradle`：Android 应用模块与构建配置
 - `源码说明.md`：源码文件职责与同步规则
 
@@ -92,7 +95,7 @@ CI 会对目标为 `main` 的 PR 执行源码完整性检查和 Debug 构建，�
 ## 安全边界
 
 - WebView 仅加载内置页面，禁用 file URL 跨域与明文 HTTP
-- 云端 OCR、WebDAV 和汇率同步均通过原生 HTTPS 桥接；汇率数据源由应用内置白名单限定
+- 云端 OCR、AI 视觉识别、WebDAV 和汇率同步均通过原生 HTTPS 桥接；汇率数据源由应用内置白名单限定
 - 本地 API 仅绑定回环地址，并要求请求头 Token 鉴权
 - Android 系统备份关闭
 - Release 构建强制校验签名配置，防止静默生成未签名包

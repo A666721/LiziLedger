@@ -111,7 +111,11 @@ class RepositoryIntegrityTests(unittest.TestCase):
         source = MAIN_JAVA.read_text(encoding="utf-8")
         required = [
             'setDecorFitsSystemWindows(false)',
-            'setOnApplyWindowInsetsListener',
+            'FrameLayout root = new FrameLayout(this)',
+            'root.addView(webView',
+            'root.setOnApplyWindowInsetsListener',
+            'setContentView(root)',
+            'rootView.setBackgroundColor',
             'WindowInsets.Type.systemBars()',
             'WindowInsets.Type.ime()',
             'onShowFileChooser',
@@ -335,6 +339,9 @@ class RepositoryIntegrityTests(unittest.TestCase):
             "saveAiApiKeySecure",
             "getAiApiKeySecure",
             "clearAiApiKeySecure",
+            "KEY_CLOUD_APPROVED_HOSTS",
+            "mergeApprovedCloudHosts",
+            "isApprovedCloudHostList",
             "public boolean saveAiApiKey",
             "public boolean hasAiApiKey",
             "public String getAiApiKey",
@@ -422,7 +429,7 @@ class RepositoryIntegrityTests(unittest.TestCase):
                 self.assertRegex(u, r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$", f"Action is not pinned to a commit SHA: {u}")
 
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("v1.11.2 / versionCode 32", readme)
+        self.assertIn("v1.12.0 / versionCode 33", readme)
         self.assertNotIn("- JSON 备份恢复、CSV 导出", readme)
         self.assertIn("不提供 CSV 导出", readme)
         self.assertIn("贪心近似", readme)

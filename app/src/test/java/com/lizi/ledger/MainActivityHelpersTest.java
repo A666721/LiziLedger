@@ -39,4 +39,20 @@ public class MainActivityHelpersTest {
         assertTrue(MainActivity.isValidAiApiKey("  sk-test_123.AZ-09  "));
         assertTrue(MainActivity.isValidAiApiKey("a".repeat(4096)));
     }
+
+    @Test public void tracksApprovedCloudHostsWithoutDroppingPreviousHost() {
+        String list = MainActivity.mergeApprovedCloudHosts("", "api.deepseek.com");
+        list = MainActivity.mergeApprovedCloudHosts(list, "ocr.example.com");
+        assertEquals("api.deepseek.com,ocr.example.com", list);
+        assertTrue(MainActivity.isApprovedCloudHostList(list, "api.deepseek.com"));
+        assertTrue(MainActivity.isApprovedCloudHostList(" OCR.EXAMPLE.COM ", "ocr.example.com"));
+        assertFalse(MainActivity.isApprovedCloudHostList(list, null));
+        assertFalse(MainActivity.isApprovedCloudHostList(null, "api.deepseek.com"));
+        assertEquals("api.deepseek.com", MainActivity.mergeApprovedCloudHosts(" API.DEEPSEEK.COM ,bad, ", "api.deepseek.com"));
+        String many = "";
+        for (int i = 0; i < 20; i++) many = MainActivity.mergeApprovedCloudHosts(many, "h" + i + ".example.com");
+        assertEquals(16, many.split(",").length);
+        assertFalse(MainActivity.isApprovedCloudHostList(many, "h0.example.com"));
+        assertTrue(MainActivity.isApprovedCloudHostList(many, "h19.example.com"));
+    }
 }

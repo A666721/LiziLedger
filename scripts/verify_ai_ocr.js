@@ -107,6 +107,10 @@ function errResp(status, objOrText) {
   assert.strictEqual(sandbox.aiVisionEndpoint('https://api.deepseek.com/v1/'), 'https://api.deepseek.com/v1/chat/completions');
   assert.strictEqual(sandbox.aiVisionEndpoint('https://example.com/v1/chat/completions'), 'https://example.com/v1/chat/completions');
   assert.throws(function(){ sandbox.aiVisionEndpoint('http://example.com'); }, /仅支持 https/);
+  assert.throws(function(){ sandbox.aiVisionEndpoint('https://api.deepseek.com:8443'); }, /默认端口/);
+  assert.throws(function(){ sandbox.aiVisionEndpoint('https://user:pass@api.deepseek.com'); }, /格式不正确/);
+  assert.throws(function(){ sandbox.aiVisionEndpoint('https://api.deepseek.com/?x=1'); }, /不能包含账号或参数/);
+  assert.strictEqual(sandbox.aiVisionEndpoint('https://api.deepseek.com/v1/chat/completions/'), 'https://api.deepseek.com/v1/chat/completions');
 
   // 2. JSON 解析专项：裸 JSON、代码块、夹杂文字、content 数组、非法 JSON
   const parsed = sandbox.aiParseJsonContent(JSON.stringify(replyObj));
@@ -118,6 +122,8 @@ function errResp(status, objOrText) {
   assert.throws(function(){ sandbox.aiParseJsonContent(''); }, /返回内容为空/);
   assert.throws(function(){ sandbox.aiParseJsonContent('not json at all'); }, /不是有效 JSON/);
   assert.throws(function(){ sandbox.aiParseJsonContent('[1,2,3]'); }, /不是有效 JSON/);
+  assert.strictEqual(sandbox.aiParseVisionResult({ is_transaction: true, amount: '10', time: '12:345' }, '{}', NOW).time, '');
+  assert.strictEqual(sandbox.aiParseVisionResult({ is_transaction: true, amount: '10', time: '23:03:15' }, '{}', NOW).time, '23:03');
   assert.throws(function(){ sandbox.aiParseVisionResult({ is_transaction: false }, '{}', NOW); }, /没有可入账的交易/);
   assert.throws(function(){ sandbox.aiParseVisionResult({ is_transaction: true, amount: '' }, '{}', NOW); }, /有效金额/);
 

@@ -1979,7 +1979,7 @@ else if (typeof exports === 'object')
 (function(){
 'use strict';
 
-const APP_VERSION = '1.11.2';
+const APP_VERSION = '1.12.0';
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 const IMPORT_LIMITS = Object.freeze({
   MAX_IMPORT_FILE_BYTES: 20 * 1024 * 1024,
@@ -4940,7 +4940,8 @@ function aiReadSavedApiKey(){
 }
 function aiVisionCfgReady(c){
   c = c || getAiVisionCfg();
-  return aiVisionSecureAvailable() && aiHasSavedApiKey() && /^https:\/\//i.test(aiVisionBase(c)) && !!aiVisionModel(c);
+  if (!aiVisionSecureAvailable() || !aiHasSavedApiKey() || !aiVisionModel(c)) return false;
+  try { aiVisionEndpoint(aiVisionBase(c)); return true; } catch (e) { return false; }
 }
 function aiVisionMissingHint(c){
   c = c || getAiVisionCfg();
@@ -4948,14 +4949,20 @@ function aiVisionMissingHint(c){
   if (!/^https:\/\//i.test(aiVisionBase(c))) return 'API Base URL 仅支持 https:// 开头';
   if (!aiHasSavedApiKey()) return '请先在「设置 → AI 视觉识别」保存 API Key';
   if (!aiVisionModel(c)) return '请填写 Model 名称';
+  try { aiVisionEndpoint(aiVisionBase(c)); } catch (e) { return (e && e.message) || 'API Base URL 格式不正确'; }
   return '请先完成 AI 视觉识别配置';
 }
 function aiVisionEndpoint(base){
   let s = String(base || '').trim();
   if (!/^https:\/\//i.test(s)) throw new Error('API Base URL 仅支持 https:// 开头');
-  s = s.replace(/\/+$/, '');
-  if (/\/chat\/completions$/i.test(s)) return s;
-  return s + '/chat/completions';
+  let u;
+  try { u = new URL(s); } catch (e) { throw new Error('API Base URL 格式不正确'); }
+  if (u.protocol !== 'https:' || u.username || u.password || (u.port && u.port !== '443') || u.search || u.hash) {
+    throw new Error('API Base URL 格式不正确（仅支持 HTTPS 默认端口，不能包含账号或参数）');
+  }
+  const path = u.pathname.replace(/\/+$/, '');
+  if (/\/chat\/completions$/i.test(path)) return u.origin + path;
+  return u.origin + path + '/chat/completions';
 }
 function aiBuildVisionPrompt(now){
   const d = now || new Date();
@@ -5026,7 +5033,7 @@ function aiParseVisionResult(data, rawText, now){
     if (dt.getFullYear() !== dp[0] || dt.getMonth() !== dp[1] - 1 || dt.getDate() !== dp[2] || date > today || date < '2015-01-01') date = today;
   } else date = today;
   let time = String(data.time || '').trim();
-  const tm = time.match(/(\d{1,2}):(\d{2})/);
+  const tm = time.match(/^\s*(\d{1,2}):(\d{2})(?::\d{2})?\s*$/);
   if (tm && Number(tm[1]) <= 23 && Number(tm[2]) <= 59) time = pad(Number(tm[1])) + ':' + tm[2]; else time = '';
   const merchant = String(data.merchant || '').replace(/\s+/g, ' ').trim();
   const noteTxt = String(data.note || '').replace(/\s+/g, ' ').trim();
@@ -5255,7 +5262,7 @@ async function aiRetryOcr(){
     renderOcr();
     alert('AI 重新识别失败：' + emsg);
   } finally {
-    OCR.aiBusy = false;
+    if (OCR.runId === runId) OCR.aiBusy = false;
   }
 }
 function aiApplyOcrResult(){
@@ -5264,6 +5271,7 @@ function aiApplyOcrResult(){
   OCR.draft = p.draft;
   OCR.source = 'ai';
   OCR.cloudNote = '';
+  OCR.error = '';
   OCR.lastText = p.draft.raw || '';
   OCR.aiPending = null;
   OCR.stage = 'result';
@@ -5962,7 +5970,7 @@ async function handleOcrFile(file){
   if (OCR.objectUrl) { try { URL.revokeObjectURL(OCR.objectUrl); } catch (e) {} }
   OCR.objectUrl = URL.createObjectURL(file);
   OCR.stage = 'working'; OCR.status = '正在准备图片…'; OCR.progress = 0; OCR.indeterminate = true; OCR.error = '';
-  OCR.source = ''; OCR.cloudNote = ''; OCR.lastText = '';
+  OCR.source = ''; OCR.cloudNote = ''; OCR.lastText = ''; OCR.aiPending = null; OCR.aiBusy = false;
   const runId = ++OCR.runId;
   renderOcr();
   try {
