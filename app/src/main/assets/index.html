@@ -1979,7 +1979,7 @@ else if (typeof exports === 'object')
 (function(){
 'use strict';
 
-const APP_VERSION = '1.12.0';
+const APP_VERSION = '1.12.1';
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 const IMPORT_LIMITS = Object.freeze({
   MAX_IMPORT_FILE_BYTES: 20 * 1024 * 1024,
@@ -2005,6 +2005,22 @@ const IMPORT_LIMITS = Object.freeze({
   MAX_BACKUP_JSON_BYTES: 28 * 1024 * 1024,
   MAX_WEBDAV_RESPONSE_BYTES: 32 * 1024 * 1024
 });
+const MAX_CENTS = 9000000000000;
+function validRecordTs(v){
+  const n = Number(v);
+  return (Number.isFinite(n) && n > 0 && n < 4102444800000) ? Math.round(n) : 0;
+}
+function recordUpdatedAt(rec){
+  if (!rec || typeof rec !== 'object') return 0;
+  const u = validRecordTs(rec.updatedAt);
+  if (u) return u;
+  if (Object.prototype.hasOwnProperty.call(rec, 'updatedAt') && Number(rec.updatedAt) === 0) return 0;
+  return validRecordTs(rec.createdAt);
+}
+function touchRecord(rec, ts){
+  if (rec && typeof rec === 'object') rec.updatedAt = validRecordTs(ts) || Date.now();
+  return rec;
+}
 
 /* ---------------- 基础工具 ---------------- */
 const $ = (sel, root) => (root || document).querySelector(sel);
@@ -2389,15 +2405,51 @@ function deletedLedgerBin(){
   if (legacy.length) state.deletedLedgers = mergeDeletedLedgerLists([state.deletedLedgers].concat(legacy));
   return state.deletedLedgers;
 }
+function listCorruptQuarantineKeys(){
+  const keys = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.indexOf(CORRUPT_STORE_PREFIX) === 0) keys.push(k);
+    }
+  } catch (e) {}
+  keys.sort(function(a, b){
+    const na = parseInt(String(a).slice(CORRUPT_STORE_PREFIX.length), 10) || 0;
+    const nb = parseInt(String(b).slice(CORRUPT_STORE_PREFIX.length), 10) || 0;
+    return (nb - na) || String(b).localeCompare(String(a));
+  });
+  return keys;
+}
+function pruneCorruptQuarantine(keep, protectKey){
+  const limit = (typeof keep === 'number' && keep >= 0) ? Math.floor(keep) : 3;
+  const keys = listCorruptQuarantineKeys();
+  // 刚写入/命中的副本必须保留（时钟回拨时其时间戳可能不是最新），
+  // 其余按时间保留到上限，避免隔离成功却被自己 prune 掉。
+  const kept = [];
+  if (protectKey && keys.indexOf(protectKey) >= 0) kept.push(protectKey);
+  keys.forEach(function(k){ if (kept.length < limit && kept.indexOf(k) < 0) kept.push(k); });
+  keys.forEach(function(k){
+    if (kept.indexOf(k) < 0) { try { localStorage.removeItem(k); } catch (e) {} }
+  });
+  return kept;
+}
 function quarantineCorruptState(raw){
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (k && k.indexOf(CORRUPT_STORE_PREFIX) === 0 && localStorage.getItem(k) === raw) return k;
+      if (k && k.indexOf(CORRUPT_STORE_PREFIX) === 0 && localStorage.getItem(k) === raw) { pruneCorruptQuarantine(3, k); return k; }
     }
   } catch (e) {}
-  const key = CORRUPT_STORE_PREFIX + Date.now();
-  try { localStorage.setItem(key, raw); return key; } catch (e) { return ''; }
+  let key = CORRUPT_STORE_PREFIX + Date.now();
+  try {
+    const existing = localStorage.getItem(key);
+    if (existing && existing !== raw) key = key + '_' + Math.random().toString(36).slice(2, 7);
+  } catch (e) {}
+  try {
+    localStorage.setItem(key, raw);
+    pruneCorruptQuarantine(3, key);
+    return key;
+  } catch (e) { return ''; }
 }
 const UI_BG_MODE_KEY = 'lizi_ui_bg_mode_v1';
 const UI_BG_MODES = { follow: '跟随系统', white: '纯白', black: '纯黑' };
@@ -2505,19 +2557,28 @@ const LEDGER_TEMPLATES = [
 ];
 function loadState(){
   let raw = null;
-  try { raw = localStorage.getItem(STORE_KEY); } catch (e) { console.warn('load state failed', e); }
+  let readFailed = false;
+  try { raw = localStorage.getItem(STORE_KEY); } catch (e) { readFailed = true; console.warn('load state failed', e); }
+  if (readFailed) corruptStateNotice = { key: '', quarantined: false, readFailed: true };
   if (raw) {
     try {
       const d = JSON.parse(raw);
       if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('本地状态结构不正确');
       if (Array.isArray(d.ledgers) && d.ledgers.length) {
+        let dropped = 0;
         const ledgers = d.ledgers.map(function(x, idx){
-          if (!x || typeof x !== 'object') return null;
+          if (!x || typeof x !== 'object') { dropped++; return null; }
           const id = String(x.id || ('l_' + idx + '_' + Date.now().toString(36)));
-          const recs = Array.isArray(x.records) ? x.records.filter(function(r){ return r && r.id && typeof r.amount === 'number' && r.date; }) : [];
+          const rawRecs = Array.isArray(x.records) ? x.records : [];
+          const recs = rawRecs.filter(function(r){ return r && r.id && typeof r.amount === 'number' && r.date; });
+          dropped += rawRecs.length - recs.length;
           return newLedgerObject(id, x.name || '未命名账本', x.icon || '📒', x.template || 'daily', recs, typeof x.budget === 'number' ? x.budget : 0, x.meta || {});
         }).filter(Boolean);
         if (!ledgers.length) throw new Error('本地状态结构不正确');
+        if (dropped > 0) {
+          const qkey = quarantineCorruptState(raw);
+          corruptStateNotice = { key: qkey, quarantined: !!qkey, partial: true, dropped: dropped };
+        }
         const active = ledgers.find(function(l){ return l.id === d.activeLedgerId; }) || ledgers[0];
         return { records: active.records, budget: active.budget, meta: active.meta, ledgers: ledgers, activeLedgerId: active.id, deletedLedgers: collectTopLevelDeletedLedgers(d, ledgers) };
       }
@@ -2525,7 +2586,13 @@ function loadState(){
         throw new Error('本地状态结构不正确');
       }
       const meta = normalizeMetaObject((d && d.meta && typeof d.meta === 'object') ? d.meta : {});
-      const recs = (d && Array.isArray(d.records)) ? d.records.filter(function(r){ return r && r.id && typeof r.amount === 'number' && r.date; }) : [];
+      const rawRecs = (d && Array.isArray(d.records)) ? d.records : [];
+      const recs = rawRecs.filter(function(r){ return r && r.id && typeof r.amount === 'number' && r.date; });
+      const dropped = rawRecs.length - recs.length;
+      if (dropped > 0) {
+        const qkey = quarantineCorruptState(raw);
+        corruptStateNotice = { key: qkey, quarantined: !!qkey, partial: true, dropped: dropped };
+      }
       const budget = (d && typeof d.budget === 'number') ? d.budget : 0;
       const ledger = newLedgerObject('l_daily', '日常账本', '🏠', 'daily', recs, budget, meta);
       return { records: ledger.records, budget: ledger.budget, meta: ledger.meta, ledgers: [ledger], activeLedgerId: ledger.id, deletedLedgers: collectTopLevelDeletedLedgers(d, [ledger]) };
@@ -2543,7 +2610,9 @@ const AI_VISION_DEFAULTS = { baseUrl: 'https://api.deepseek.com', model: 'deepse
 let state = loadState();
 function save(opts){
   if (corruptStateNotice && !corruptStateNotice.quarantined) {
-    if (!opts || !opts.silent) toast('本地数据已损坏且未能隔离备份，已暂停保存以防覆盖原始数据，请释放存储空间后重启应用', 5200);
+    if (!opts || !opts.silent) toast(corruptStateNotice.readFailed
+      ? '本地数据读取失败，已暂停保存以防覆盖原始数据，请释放存储空间后重启应用'
+      : '本地数据已损坏且未能隔离备份，已暂停保存以防覆盖原始数据，请释放存储空间后重启应用', 5200);
     return false;
   }
   try {
@@ -2695,6 +2764,7 @@ function mergeRecordAsTransfer(m, rec){
   m._timeAuto = false;
   delete m._dupId; delete m._dupLabel; delete m._dupWhy;
   delete m._transferOf; delete m._xfLabel;
+  touchRecord(m);
   return true;
 }
 
@@ -4191,7 +4261,7 @@ function saveAdd(){
   if (!addState.id && (state.records || []).length >= 50000) { toast('流水已达 50000 条上限'); return; }
   const cents = Math.round(parseFloat(addState.amtStr || '0') * 100);
   if (!cents || cents <= 0 || !isFinite(cents)) { toast('请输入正确的金额'); return; }
-  if (cents > 9000000000000) { toast('金额太大'); return; }
+  if (cents > MAX_CENTS) { toast('金额太大'); return; }
   if (!addState.date) addState.date = ymd(new Date());
   const editing = !!addState.id;
   const backupRec = editing ? deepClone(state.records.find(x => x.id === addState.id) || {}) : null;
@@ -4234,11 +4304,13 @@ function saveAdd(){
         if (tags.length) r.tags = tags; else delete r.tags;
         r.fromAcct = fromAcct; r.toAcct = toAcct; r.pay = ''; r.payAcct = ''; delete r.extId2; delete r.split;
         if (!r.extId || /^h:/.test(String(r.extId))) r.extId = recFingerprint(r);
+        touchRecord(r);
       }
     } else {
       const rec = { id: uid(), type: 'transfer', amount: cents, cat: 'transfer', date: addState.date, time: time, note: note, pay: '', payAcct: '', fromAcct: fromAcct, toAcct: toAcct, source: 'manual', createdAt: Date.now() };
       if (remark) rec.remark = remark;
       if (tags.length) rec.tags = tags;
+      touchRecord(rec, rec.createdAt);
       rec.extId = recFingerprint(rec);
       const dupT = state.records.filter(r => r.type === 'transfer' && r.date === rec.date && r.amount === rec.amount && sameCard(r.fromAcct, rec.fromAcct) && sameCard(r.toAcct, rec.toAcct))[0];
       if (dupT) {
@@ -4274,11 +4346,13 @@ function saveAdd(){
       r.pay = pay; r.payAcct = payAcct; r.fromAcct = ''; r.toAcct = ''; delete r.extId2;
       if (aaSplitPending) r.split = aaSplitPending; else delete r.split;
       if (!r.extId || /^h:/.test(String(r.extId))) r.extId = recFingerprint(r);
+      touchRecord(r);
     }
   } else {
     const rec = { id: uid(), type: addState.type, amount: cents, cat: cat, date: addState.date, time: addState.time || hm(new Date()), note: note, pay: pay, payAcct: payAcct, source: 'manual', createdAt: Date.now() };
     if (remark) rec.remark = remark;
     if (tags.length) rec.tags = tags;
+    touchRecord(rec, rec.createdAt);
     rec.extId = recFingerprint(rec);
     const dupM = findDuplicateRecord(rec);
     if (dupM) {
@@ -4303,14 +4377,19 @@ function deleteRecord(id){
   if (!confirm('确定把这条记录移入回收站吗？')) return;
   const rec = state.records[idx];
   const binBefore = Array.isArray(state.meta.deletedRecords) ? state.meta.deletedRecords.slice() : null;
+  const tombBefore = Array.isArray(state.meta.recordTombstones) ? state.meta.recordTombstones.slice() : null;
   const bin = state.meta.deletedRecords || (state.meta.deletedRecords = []);
-  bin.unshift({ id: rec.id, deletedAt: Date.now(), ledgerId: state.activeLedgerId, record: deepClone(rec) });
+  const deletedAt = Date.now();
+  bin.unshift({ id: rec.id, deletedAt: deletedAt, ledgerId: state.activeLedgerId, record: deepClone(rec) });
   while (bin.length > 50) bin.pop();
+  addRecordTombstone(state.meta, rec.id, state.activeLedgerId, deletedAt);
   state.records.splice(idx, 1);
   if (!save({ silent: true })) {
     state.records.splice(idx, 0, rec);
     if (binBefore === null) delete state.meta.deletedRecords;
     else state.meta.deletedRecords = binBefore;
+    if (tombBefore === null) delete state.meta.recordTombstones;
+    else state.meta.recordTombstones = tombBefore;
     try { syncActiveLedgerSnapshot(); } catch(e) {}
     render();
     refreshToolPageIfOpen();
@@ -4548,7 +4627,12 @@ window.__liziCloudResponse = function(id){
   catch (e) { raw = JSON.stringify({ ok: false, error: '云端请求读取失败' }); }
   let res = null;
   try { res = JSON.parse(raw); } catch (e) { res = { ok: false, error: '云端请求返回格式异常' }; }
-  if (!res || !res.ok) { p.reject(new Error((res && res.error) || '云端请求失败')); return; }
+  if (!res || !res.ok) {
+    const err = new Error((res && res.error) || '云端请求失败');
+    err.code = (res && res.code) || '';
+    p.reject(err);
+    return;
+  }
   const status = Number(res.status) || 0;
   const text = String(res.body == null ? '' : res.body);
   p.resolve({
@@ -4575,6 +4659,23 @@ function nativeCloudRequest(url, opts, ms){
     } catch (e) {
       delete liziCloudPending[id];
       reject(new Error('云端请求发送失败'));
+    }
+  });
+}
+function nativeAiRequest(url, body, ms){
+  const native = window.LizhiNative;
+  if (!native || typeof native.aiHttpRequestAsync !== 'function' || typeof native.takeCloudResponse !== 'function') return null;
+  let parsed;
+  try { parsed = new URL(url); } catch (e) { return Promise.reject(new Error('API Base URL 格式不正确')); }
+  if (parsed.protocol !== 'https:') return Promise.reject(new Error('API Base URL 仅支持 https:// 开头'));
+  return new Promise(function(resolve, reject){
+    const id = 'a' + Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
+    liziCloudPending[id] = { resolve: resolve, reject: reject };
+    try {
+      native.aiHttpRequestAsync(id, url, String(body == null ? '' : body), Math.max(5000, Math.round(ms || 55000)));
+    } catch (e) {
+      delete liziCloudPending[id];
+      reject(new Error('AI 请求发送失败'));
     }
   });
 }
@@ -4801,12 +4902,12 @@ function cloudExtractCustomText(j){
 async function cloudOcrCustom(cfg, b64){
   const url = String(cfg.customUrl || '').trim();
   if (!/^https:\/\//i.test(url)) throw new Error('自定义 OCR 接口仅支持 HTTPS 地址');
-  if (window.LizhiNative && typeof window.LizhiNative.approveCloudHost === 'function') {
+  if (window.LizhiNative && typeof window.LizhiNative.approveCloudOcrHost === 'function') {
     let host = '';
     try { host = new URL(url).hostname.toLowerCase(); } catch (e) { host = ''; }
     if (!host) throw new Error('自定义 OCR 接口地址格式不正确');
     let allowed = false;
-    try { allowed = !!window.LizhiNative.approveCloudHost(host); } catch (e) { allowed = false; }
+    try { allowed = !!window.LizhiNative.approveCloudOcrHost(host); } catch (e) { allowed = false; }
     if (!allowed) throw new Error('未允许访问自定义接口 ' + host);
   }
   const headers = { 'Content-Type': 'application/json' };
@@ -4877,6 +4978,7 @@ function cloudCardHTML(){
       fields +
       '<div class="cloud-warn" id="cloudInsecureTip" style="' + (insecureCustom ? '' : 'display:none;') + '">⚠️ 出于安全考虑，自定义接口仅支持 HTTPS；当前地址不会启用，请改用 https:// 地址。</div>' +
       '<div class="cloud-hint-line">' + esc(hintByProvider) + '</div>' +
+      approvedHostRowHTML('cloud') +
       '<div class="cloud-foot">☁️ 配置和密钥只保存在本机，不会写进导出的备份文件；每次调用会消耗服务商额度。</div>' +
     '</div>' +
   '</section>';
@@ -4920,22 +5022,30 @@ function aiVisionModel(c){ return String((c && c.model) || '').trim() || AI_VISI
 function aiVisionSecureAvailable(){
   return !!(typeof window !== 'undefined' && window.LizhiNative &&
     typeof window.LizhiNative.saveAiApiKey === 'function' &&
-    typeof window.LizhiNative.getAiApiKey === 'function');
+    typeof window.LizhiNative.hasAiApiKey === 'function' &&
+    typeof window.LizhiNative.approveAiHost === 'function' &&
+    typeof window.LizhiNative.aiHttpRequestAsync === 'function');
 }
 function aiHasSavedApiKey(){
   try {
     const n = (typeof window !== 'undefined' && window.LizhiNative) ? window.LizhiNative : null;
-    if (!n) return false;
-    if (typeof n.hasAiApiKey === 'function') return !!n.hasAiApiKey();
-    if (typeof n.getAiApiKey === 'function') return !!String(n.getAiApiKey() || '');
+    if (!n || typeof n.hasAiApiKey !== 'function') return false;
+    return !!n.hasAiApiKey();
   } catch (e) {}
   return false;
 }
-function aiReadSavedApiKey(){
+function approvedHostRowHTML(kind){
   try {
     const n = (typeof window !== 'undefined' && window.LizhiNative) ? window.LizhiNative : null;
-    if (!n || typeof n.getAiApiKey !== 'function') return '';
-    return String(n.getAiApiKey() || '').trim();
+    if (!n) return '';
+    const getter = kind === 'ai' ? n.getApprovedAiHost : n.getApprovedCloudOcrHost;
+    if (typeof getter !== 'function') return '';
+    const host = String(getter.call(n) || '');
+    if (!host) return '';
+    const action = kind === 'ai' ? 'ai-revoke-host' : 'cloud-revoke-host';
+    const label = kind === 'ai' ? '已允许的 AI 接口地址' : '已允许的自定义 OCR 地址';
+    return '<div class="cloud-hint-line">' + label + '：' + esc(host) +
+      ' <button type="button" class="ai-clear-btn" data-action="' + action + '">撤销允许</button></div>';
   } catch (e) { return ''; }
 }
 function aiVisionCfgReady(c){
@@ -5120,11 +5230,16 @@ function aiBuildChatPayload(model, b64, now){
     stream: false
   };
 }
-async function aiFetchWithTimeout(url, opts, ms){
+async function aiFetchWithTimeout(url, body, ms){
+  const req = nativeAiRequest(url, body, ms);
+  if (!req) throw new Error('请在 Android App 中配置 AI 视觉识别（API Key 使用系统安全存储）');
   try {
-    return await fetchCloudWithTimeout(url, opts, ms);
+    return await req;
   } catch (e) {
+    if (e && e.code) throw e;
     const m = String((e && e.message) || '');
+    if (m === 'busy') throw new Error('AI 请求繁忙，请稍后重试');
+    if (m === 'empty_response' || m === 'request_failed') throw new Error('AI 接口请求失败，请稍后重试');
     if (/超时/.test(m)) throw new Error('AI 识别超时，请稍后重试');
     if (/无法连接|网络请求失败/.test(m)) throw new Error('AI 接口网络请求失败，请检查网络连接');
     throw e;
@@ -5132,26 +5247,19 @@ async function aiFetchWithTimeout(url, opts, ms){
 }
 async function aiCallVisionModel(b64, opts){
   opts = opts || {};
+  if (!aiVisionSecureAvailable()) throw new Error('请在 Android App 中配置 AI 视觉识别（API Key 使用系统安全存储）');
   const cfg = opts.cfg || getAiVisionCfg();
   const endpoint = aiVisionEndpoint(aiVisionBase(cfg));
   const model = aiVisionModel(cfg);
-  const apiKey = (opts.apiKey != null ? String(opts.apiKey) : aiReadSavedApiKey()).trim();
-  if (!apiKey) throw new Error('还没有保存 AI API Key，请先在「设置 → AI 视觉识别」保存');
-  if (typeof window !== 'undefined' && window.LizhiNative && typeof window.LizhiNative.approveCloudHost === 'function') {
-    let host = '';
-    try { host = new URL(endpoint).hostname.toLowerCase(); } catch (e) { host = ''; }
-    if (!host) throw new Error('API Base URL 格式不正确');
-    let allowed = false;
-    try { allowed = !!window.LizhiNative.approveCloudHost(host); } catch (e) { allowed = false; }
-    if (!allowed) throw new Error('未允许访问 AI 接口地址 ' + host);
-  }
+  let host = '';
+  try { host = new URL(endpoint).hostname.toLowerCase(); } catch (e) { host = ''; }
+  if (!host) throw new Error('API Base URL 格式不正确');
+  let allowed = false;
+  try { allowed = !!window.LizhiNative.approveAiHost(host); } catch (e) { allowed = false; }
+  if (!allowed) throw new Error('未允许访问 AI 接口地址 ' + host);
   const now = opts.now || new Date();
   const payload = aiBuildChatPayload(model, b64, now);
-  const r = await aiFetchWithTimeout(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
-    body: JSON.stringify(payload)
-  }, opts.timeoutMs || 55000);
+  const r = await aiFetchWithTimeout(endpoint, JSON.stringify(payload), opts.timeoutMs || 55000);
   const raw = await r.text();
   let j = null;
   try { j = JSON.parse(raw); } catch (e) { j = null; }
@@ -5195,6 +5303,7 @@ function aiVisionCardHTML(){
       '<button type="button" class="ai-key-btn" data-action="ai-save-key"' + (secure ? '' : ' disabled') + '>保存</button></div>' +
     '</div>' +
     (secure && saved ? '<button type="button" class="ai-clear-btn" data-action="ai-clear-key">清除已保存的 API Key</button>' : '') +
+    approvedHostRowHTML('ai') +
     '<div class="cloud-warn" id="aiVisionWarn" style="' + (insecure ? '' : 'display:none;') + '">⚠️ API Base URL 仅支持 https:// 地址。</div>' +
     '<div class="cloud-hint-line">兼容 OpenAI /chat/completions 的视觉模型接口，例如 DeepSeek：https://api.deepseek.com + deepseek-flash。每次识别会把当前截图发送到该地址并消耗接口额度。</div>' +
     '<div class="cloud-foot">🔐 API Key 只存入 Android 原生 Keystore 加密存储；账本状态、导出备份不包含 API Key。</div>' +
@@ -6157,6 +6266,7 @@ function buildOcrRecordFromDraft(d){
   if (pay === 'cash' || pay === 'other') payAcct = '';
   const cat = catExists(d.type, d.cat) ? d.cat : 'other';
   const rec = { id: uid(), type: d.type, amount: cents, cat: cat, date: d.date || ymd(new Date()), time: d.time || hm(new Date()), note: (d.note || '').trim().slice(0, 40), pay: pay, payAcct: payAcct, source: 'ocr', createdAt: Date.now() };
+  touchRecord(rec, rec.createdAt);
   rec.extId = recFingerprint(rec);
   return rec;
 }
@@ -7156,6 +7266,7 @@ function buildExcelRecords(rows, fileName){
       pay: isPayId(payInfo.pay) ? payInfo.pay : '', payAcct: String(payInfo.payAcct || '').slice(0, 24),
       source: 'excel', createdAt: Date.now(), extId: ''
     };
+    touchRecord(rec, rec.createdAt);
     rec.extId = (orderId && !/^[\/\\\-—]+$/.test(orderId)) ? ('x:' + orderId) : recFingerprint(rec);
     if (exist[rec.extId]) { dup++; continue; }
     exist[rec.extId] = 1;
@@ -7513,6 +7624,7 @@ function buildBankRecords(info, fileName){
     const cat = guessCategory([party, summary, channel].join(' '), type);
     const serial = String(t.serial || '').replace(/[^0-9A-Za-z]/g, '');
     const rec = { id: uid(), type: type, amount: cents, cat: cat, date: t.date, time: t.time || '12:00', note: note, pay: 'bankcard', payAcct: payAcct, source: 'bank', createdAt: Date.now() + records.length, extId: '' };
+    touchRecord(rec, rec.createdAt);
     rec.extId = serial.length >= 6 ? ('b:' + serial) : recFingerprint(rec);
     if (exist[rec.extId]) { dup++; return; }
     exist[rec.extId] = 1;
@@ -7726,11 +7838,14 @@ function dupRemove(deleteIds, keepId){
   const snap = deepClone(state);
   // 保留较早记录时，把被删记录的 Excel 订单号/缺失备注补过来，以后再导入同一份 Excel 就能自动识别为重复
   if (kept) {
+    let keptChanged = false;
     removed.forEach(function(rm){
-      if (rm.extId && /^x:/.test(rm.extId) && !/^x:/.test(kept.extId || '')) kept.extId = rm.extId;
-      if (!kept.note && rm.note) kept.note = rm.note;
+      if (rm.extId && /^x:/.test(rm.extId) && !/^x:/.test(kept.extId || '')) { kept.extId = rm.extId; keptChanged = true; }
+      if (!kept.note && rm.note) { kept.note = rm.note; keptChanged = true; }
     });
+    if (keptChanged) touchRecord(kept);
   }
+  removed.forEach(function(rm){ addRecordTombstone(state.meta, rm.id, state.activeLedgerId, Date.now()); });
   state.records = state.records.filter(function(r){ return !(delSet[r.id] && r.id !== keepId); });
   if (!save()) {
     restoreStateSnapshot(snap);
@@ -8023,6 +8138,24 @@ document.addEventListener('click', function(e){
       toast('已清除 AI API Key');
       break;
     }
+    case 'ai-revoke-host': {
+      if (!confirm('撤销后，下次使用 AI 重新识别需重新允许该地址。确定撤销吗？')) break;
+      let ok = false;
+      try { ok = !!window.LizhiNative.revokeAiHost(); } catch (e) { ok = false; }
+      if (!ok) { toast('撤销允许失败'); break; }
+      renderKeepScroll();
+      toast('已撤销 AI 接口地址的允许');
+      break;
+    }
+    case 'cloud-revoke-host': {
+      if (!confirm('撤销后，下次使用自定义云端 OCR 需重新允许该地址。确定撤销吗？')) break;
+      let ok = false;
+      try { ok = !!window.LizhiNative.revokeCloudOcrHost(); } catch (e) { ok = false; }
+      if (!ok) { toast('撤销允许失败'); break; }
+      renderKeepScroll();
+      toast('已撤销自定义 OCR 地址的允许');
+      break;
+    }
     /* 云端 OCR 设置 */
     case 'cloud-toggle': {
       const c = getCloudCfg();
@@ -8272,7 +8405,7 @@ function sanitizeCentsValue(v, minValue){
   const n = Number(v);
   if (!Number.isFinite(n)) return null;
   const c = Math.round(n);
-  if (!Number.isFinite(c) || c < minValue || c > 9000000000000) return null;
+  if (!Number.isFinite(c) || c < minValue || c > MAX_CENTS) return null;
   return c;
 }
 function sanitizeIncomeGoalValue(v){
@@ -8503,6 +8636,36 @@ function sanitizeDeletedRecordsValue(src){
   }
   return out;
 }
+function sanitizeRecordTombstoneItem(x){
+  if (!x || typeof x !== 'object' || Array.isArray(x)) return null;
+  const id = normImportId(x.id);
+  const deletedAt = validRecordTs(x.deletedAt);
+  if (!id || !deletedAt) return null;
+  return { id: id, deletedAt: deletedAt, ledgerId: normImportId(x.ledgerId) || '' };
+}
+function sanitizeRecordTombstonesValue(src){
+  const byId = {};
+  if (Array.isArray(src)) {
+    for (let i = 0; i < src.length; i++) {
+      const item = sanitizeRecordTombstoneItem(src[i]);
+      if (!item) continue;
+      if (!byId[item.id] || item.deletedAt > byId[item.id].deletedAt) byId[item.id] = item;
+    }
+  }
+  return Object.keys(byId).map(function(k){ return byId[k]; })
+    .sort(function(a, b){ return b.deletedAt - a.deletedAt; }).slice(0, 2000);
+}
+function addRecordTombstone(meta, id, ledgerId, deletedAt){
+  if (!meta || typeof meta !== 'object') return null;
+  const item = sanitizeRecordTombstoneItem({ id: id, deletedAt: validRecordTs(deletedAt) || Date.now(), ledgerId: ledgerId || '' });
+  if (!item) return null;
+  meta.recordTombstones = sanitizeRecordTombstonesValue((Array.isArray(meta.recordTombstones) ? meta.recordTombstones : []).concat([item]));
+  return item;
+}
+function removeRecordTombstone(meta, id){
+  if (!meta || typeof meta !== 'object' || !Array.isArray(meta.recordTombstones)) return;
+  meta.recordTombstones = meta.recordTombstones.filter(function(x){ return x && x.id !== id; });
+}
 function sanitizeCustomCatEntry(c, tp, index){
   if (!c || typeof c !== 'object' || Array.isArray(c)) return null;
   const id = normImportId(c.id);
@@ -8676,6 +8839,7 @@ function normalizeMetaObject(meta, _depth){
   meta.settlements = sanitizeSettlementsValue(meta.settlements);
   meta.deletedLedgers = sanitizeDeletedLedgersValue(meta.deletedLedgers, depth);
   meta.deletedRecords = sanitizeDeletedRecordsValue(meta.deletedRecords);
+  meta.recordTombstones = sanitizeRecordTombstonesValue(meta.recordTombstones);
   meta.catRules = sanitizeCatRulesValue(meta.catRules);
   meta.fxRates = sanitizeFxRatesValue(meta.fxRates);
   meta.fxAutoRates = sanitizeFxRatesValue(meta.fxAutoRates);
@@ -8701,6 +8865,7 @@ function normalizeMetaObject(meta, _depth){
   else meta.webdav.url = cleanImportText(meta.webdav.url, 2048, true);
   if (typeof meta.webdav.user !== 'string') meta.webdav.user = '';
   else meta.webdav.user = cleanImportText(meta.webdav.user, 256, true);
+  meta.webdav.lastSyncAt = validRecordTs(meta.webdav.lastSyncAt);
   if (!Array.isArray(meta.homeModules)) {
     meta.homeModules = DEFAULT_HOME_MODULES.slice();
   } else {
@@ -9014,13 +9179,15 @@ function recurringAdvance(rule, fromDate){
   return ymd(new Date(d.getFullYear(), d.getMonth() + 1, Math.min(day, last)));
 }
 function recurringRecord(rule, dateStr){
-  return {
+  const rec = {
     id: uid(), type: rule.type === 'income' ? 'income' : 'expense', amount: rule.amount,
     cat: catExists(rule.type, rule.cat) ? rule.cat : 'other',
     date: dateStr, time: '09:00', note: rule.note || '', pay: isPayId(rule.pay) ? rule.pay : 'wechat',
     payAcct: rule.payAcct || '', source: 'recurring', createdAt: Date.now(),
     extId: 'rec:' + rule.id + ':' + dateStr
   };
+  touchRecord(rec, rec.createdAt);
+  return rec;
 }
 function processRecurring(){
   let added = 0;
@@ -9665,6 +9832,17 @@ function utf8ToBase64(str){
 }
 function renderBackupTool(){
   const wd = state.meta.webdav || { url: '', user: '' };
+  const quarantineKeys = listCorruptQuarantineKeys();
+  const quarantineRows = quarantineKeys.map(function(k){
+    let size = 0;
+    try { size = String(localStorage.getItem(k) || '').length; } catch (e) {}
+    const ts = parseInt(String(k).slice(CORRUPT_STORE_PREFIX.length), 10) || 0;
+    const when = ts ? new Date(ts).toLocaleString() : '未知时间';
+    return '<div class="aa-member-row"><span class="lr-txt">隔离副本<small>' + esc(when) + ' · ' + size + ' 字符</small></span>' +
+      '<button class="tool-mini" data-action="quarantine-export" data-key="' + esc(k) + '">导出</button>' +
+      '<button class="tool-mini primary" data-action="quarantine-restore" data-key="' + esc(k) + '">尝试合并恢复</button>' +
+      '<button class="tool-mini danger" data-action="quarantine-delete" data-key="' + esc(k) + '">删除</button></div>';
+  }).join('');
   return '<div class="tool-scroll">' +
     (pendingEncryptedBackup ? '<section class="tool-card backup-pending"><div class="tool-card-title"><span>已选择加密备份</span><small>需要密码解密</small></div>' +
       '<input class="tool-input" id="backupImportPw" type="password" autocomplete="off" placeholder="输入备份密码">' +
@@ -9691,7 +9869,39 @@ function renderBackupTool(){
         '<button class="tool-btn ghost" data-action="webdav-test">测试连接</button>' +
       '</div>' +
       '<div class="webdav-status" id="webdavStatus">尚未操作</div>' +
+    '</section>' +
+    '<section class="tool-card"><div class="tool-card-title"><span>损坏数据隔离副本</span><small>最多保留 3 份</small></div>' +
+      (quarantineRows || '<div class="tool-empty">没有隔离副本</div>') +
+      '<p class="tool-hint">本地数据损坏或部分损坏时，原始数据会先隔离保存到这里。隔离副本是未加密明文，包含全部账本与敏感信息，导出后请妥善保管；尝试合并恢复会先预览新增/更新/跳过/删除计数，确认后才合并，不会清空现有数据。</p>' +
     '</section></div>';
+}
+function exportQuarantineCopy(key){
+  let raw = '';
+  try { raw = localStorage.getItem(key) || ''; } catch (e) {}
+  if (!raw) { toast('隔离副本不存在'); return; }
+  if (!confirm('⚠️ 隔离副本是未加密的原始数据，包含全部账本与敏感信息。\n\n确定要导出吗？导出后请妥善保管，不要随意分享。')) return;
+  const fname = '栗子记账隔离副本_' + ymd(new Date()) + '.json';
+  try {
+    if (window.LizhiNative && typeof window.LizhiNative.exportFile === 'function') window.LizhiNative.exportFile(fname, 'application/json', raw);
+    else { downloadBlobText(raw, fname, 'application/json'); toast('隔离副本已导出（未加密，请妥善保管）'); }
+  } catch (e) { toast('隔离副本导出失败'); }
+}
+function deleteQuarantineCopy(key){
+  if (!confirm('确定删除这份隔离副本吗？删除后无法恢复。')) return;
+  try { localStorage.removeItem(key); } catch (e) { toast('删除失败'); return; }
+  renderToolPage();
+  toast('已删除隔离副本');
+}
+function restoreQuarantineCopy(key){
+  let raw = '';
+  try { raw = localStorage.getItem(key) || ''; } catch (e) {}
+  if (!raw) { toast('隔离副本不存在'); return; }
+  let d;
+  try { d = JSON.parse(raw); } catch (e) { toast('隔离副本不是可解析的 JSON，无法自动合并恢复，可导出后人工处理'); return; }
+  try {
+    if (!previewAndConfirmMerge(d, { plain: true })) { toast('已取消合并恢复，隔离副本保留'); return; }
+    mergeBackupObject(d);
+  } catch (e) { toast('合并恢复失败：' + (e && e.message ? e.message : '数据格式不正确')); }
 }
 function setWebdavStatus(msg){
   const el = $('#webdavStatus');
@@ -9701,7 +9911,8 @@ function saveWebdavConfigFromForm(){
   const url = String(($('#webdavUrl') || {}).value || '').trim();
   const user = String(($('#webdavUser') || {}).value || '').trim();
   const prev = state.meta.webdav;
-  state.meta.webdav = { url: url, user: user };
+  const sameTarget = prev && prev.url === url && prev.user === user;
+  state.meta.webdav = { url: url, user: user, lastSyncAt: sameTarget ? validRecordTs(prev.lastSyncAt) : 0 };
   if (!save()) { state.meta.webdav = prev; return false; }
   return true;
 }
@@ -9801,6 +10012,19 @@ async function exportEncryptedData(){
     }
   } catch(e) { toast('加密导出失败：' + (e && e.message ? e.message : '请重试')); }
 }
+function previewAndConfirmMerge(d, opts){
+  const stats = mergeBackupObject(d, { dryRun: true });
+  const lines = [];
+  if (opts && opts.plain) lines.push('⚠️ 这是未加密的明文备份，文件内容可被任何拿到文件的人直接读取，请确认来源可信。', '');
+  lines.push('即将把备份合并到当前数据：这是合并，不是清空，也不会覆盖掉备份里没有的本地记录。');
+  lines.push('新增 ' + (stats.added || 0) + ' 条，更新 ' + (stats.updated || 0) + ' 条，跳过 ' + (stats.skipped || 0) + ' 条，删除 ' + (stats.deleted || 0) + ' 条。');
+  if (stats.skippedTombstone) lines.push('其中 ' + stats.skippedTombstone + ' 条是已删除记录，不会被旧备份恢复。');
+  lines.push('注意：账本名称、预算等设置会以备份中的值为准，可能覆盖本机较新的设置。');
+  if (stats.conflicts) lines.push('其中 ' + stats.conflicts + ' 条与本地时间相同/未知但内容不同，将保留本地版本。');
+  if (stats.skippedLedgers) lines.push('另有 ' + stats.skippedLedgers + ' 个已在本机删除的账本不会被旧备份重建。');
+  lines.push('', '确定合并吗？');
+  return confirm(lines.join('\n')) ? stats : null;
+}
 async function decryptPendingBackup(){
   const pw = String(($('#backupImportPw') || {}).value || '');
   if (!pendingEncryptedBackup) return;
@@ -9811,6 +10035,7 @@ async function decryptPendingBackup(){
     d = JSON.parse(plain);
   } catch(e) { toast('解密失败：密码错误或文件损坏'); return; }
   try {
+    if (!previewAndConfirmMerge(d, { plain: false })) { toast('已取消导入，加密备份仍保留，可重新解密'); return; }
     mergeBackupObject(d);
     pendingEncryptedBackup = '';
     closeToolPage();
@@ -9824,12 +10049,45 @@ async function webdavUpload(){
   const bpw = String(($('#webdavBackupPw') || {}).value || '');
   if (!/^https:\/\//i.test(url)) { toast('请先填写 https:// 开头的 WebDAV 文件地址'); return; }
   if (bpw.length < 6) { toast('请填写至少 6 位的备份加密密码'); return; }
-  setWebdavStatus('正在加密并上传…');
+  setWebdavStatus('正在检查云端已有备份…');
   try {
+    // 上传前低风险检查（真 ETag/If-Match 需改原生桥，本轮不做）：GET 失败（如首次上传 404）不阻断
+    let remoteExists = false, remoteUnreadable = false, remoteExportedAt = 0, checkFailed = '';
+    try {
+      const chk = await webdavRequest('GET', url, user, pass, '');
+      if (chk.ok && chk.status === 200 && chk.body) {
+        remoteExists = true;
+        try {
+          let remoteText = chk.body;
+          if (remoteText.indexOf('LIZI-ENC1:') === 0) remoteText = await decryptBackupText(remoteText, bpw);
+          const remoteObj = JSON.parse(remoteText);
+          remoteExportedAt = Date.parse(remoteObj && remoteObj.exportedAt) || 0;
+          if (!remoteExportedAt) remoteUnreadable = true;
+        } catch (e) { remoteUnreadable = true; }
+      } else if (!(chk.ok && (chk.status === 404 || chk.status === 410))) {
+        // 只有明确不存在（404/410）才静默放行首次上传；鉴权失败、服务端
+        // 错误、远端文件过大等检查失败必须让用户确认，避免盲目覆盖。
+        checkFailed = chk.error || ('HTTP ' + (chk.status || '无响应'));
+      }
+    } catch (e) { checkFailed = (e && e.message) || '网络错误'; }
+    if (checkFailed && !confirm('检查云端已有备份失败（' + checkFailed + '），无法确认云端是否有更新的备份。\n继续上传可能覆盖云端备份，确定继续吗？')) {
+      setWebdavStatus('已取消上传，未覆盖云端备份');
+      return;
+    }
+    const lastSyncAt = validRecordTs(state.meta.webdav && state.meta.webdav.lastSyncAt);
+    if (remoteExists && (remoteUnreadable || remoteExportedAt > lastSyncAt)) {
+      const warn = remoteUnreadable
+        ? '云端已有备份，但无法用当前备份密码解密/解析，继续上传将覆盖它。\n\n确定覆盖吗？'
+        : '云端备份导出于 ' + new Date(remoteExportedAt).toLocaleString() + '，晚于本机上次同步时间，继续上传将覆盖它。\n\n确定覆盖吗？';
+      if (!confirm(warn)) { setWebdavStatus('已取消上传，未覆盖云端备份'); return; }
+    }
+    setWebdavStatus('正在加密并上传…');
     const enc = await encryptBackupText(JSON.stringify(buildBackupObject()), bpw);
     const res = await webdavRequest('PUT', url, user, pass, enc);
     if (res.ok && res.status >= 200 && res.status < 300) {
-      setWebdavStatus('上传成功（HTTP ' + res.status + '）');
+      state.meta.webdav.lastSyncAt = Date.now();
+      const syncSaved = save({ silent: true });
+      setWebdavStatus('上传成功（HTTP ' + res.status + '）' + (syncSaved ? '' : '，但同步时间保存失败'));
       toast('已上传加密备份');
     } else if (res.ok && (res.status === 404 || res.status === 409)) {
       setWebdavStatus('上传失败：HTTP ' + res.status + '（请先在网盘中创建好目标文件夹）');
@@ -9853,13 +10111,17 @@ async function webdavRestore(){
       return;
     }
     let text = res.body;
-    if (text.indexOf('LIZI-ENC1:') === 0) {
+    const wasPlain = text.indexOf('LIZI-ENC1:') !== 0;
+    if (!wasPlain) {
       if (!bpw) { setWebdavStatus('这是加密备份，请填写备份加密密码'); return; }
       text = await decryptBackupText(text, bpw);
     }
     const d = JSON.parse(text);
+    if (!previewAndConfirmMerge(d, { plain: wasPlain })) { setWebdavStatus('已取消恢复，未合并云端备份'); return; }
     mergeBackupObject(d);
-    setWebdavStatus('恢复成功');
+    state.meta.webdav = { url: url, user: user, lastSyncAt: Date.now() };
+    const syncSaved = save({ silent: true });
+    setWebdavStatus('恢复成功' + (syncSaved ? '' : '，但同步时间保存失败'));
   } catch(e) { setWebdavStatus('恢复失败：' + (e && e.message ? e.message : '密码错误或数据无效')); }
 }
 async function webdavTest(){
@@ -9880,7 +10142,7 @@ function sanitizeImportedRecord(raw){
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   if (typeof raw.amount !== 'number' || !Number.isFinite(raw.amount)) return null;
   const cents = Math.round(Math.abs(raw.amount));
-  if (!Number.isFinite(cents) || cents <= 0 || cents > 9000000000000) return null;
+  if (!Number.isFinite(cents) || cents <= 0 || cents > MAX_CENTS) return null;
   const dateStr = String(raw.date || '').slice(0, 10);
   if (!isValidImportDate(dateStr)) return null;
   const isX = raw.type === 'transfer';
@@ -9892,14 +10154,16 @@ function sanitizeImportedRecord(raw){
   if (!recId) recId = uid();
   const rawTime = String(raw.time || '').slice(0, 5);
   const timeStr = /^([01]\d|2[0-3]):[0-5]\d$/.test(rawTime) ? rawTime : '12:00';
-  const createdAt = Number(raw.createdAt);
+  const createdRaw = validRecordTs(raw.createdAt);
+  const updatedAt = validRecordTs(raw.updatedAt) || createdRaw;
   const rec = {
     id: recId, type: type, amount: cents, cat: cat, date: dateStr, time: timeStr,
     note: cleanImportText(raw.note, 40, true),
     remark: cleanImportText(raw.remark, 80, false),
     pay: pay, payAcct: payAcct,
     source: (raw.source === 'ocr' || raw.source === 'excel' || raw.source === 'bank' || raw.source === 'recurring') ? raw.source : 'manual',
-    createdAt: (Number.isFinite(createdAt) && createdAt > 0 && createdAt < 4102444800000) ? Math.round(createdAt) : Date.now(),
+    createdAt: createdRaw || Date.now(),
+    updatedAt: updatedAt,
     extId: cleanImportText(raw.extId, 160, true),
     extId2: cleanImportText(raw.extId2, 160, true)
   };
@@ -9909,22 +10173,85 @@ function sanitizeImportedRecord(raw){
   if (type === 'expense') { const split = sanitizeRecordSplit(raw.split); if (split) rec.split = split; }
   return rec;
 }
-function mergeRecordsArray(arr, rawList){
-  let added = 0, updated = 0;
-  if (!Array.isArray(rawList)) return { added: added, updated: updated };
+function recordContentKey(rec){
+  const o = sanitizeImportedRecord(rec) || {};
+  return JSON.stringify([o.id, o.type, o.amount, o.cat, o.date, o.time, o.note || '', o.remark || '',
+    o.pay || '', o.payAcct || '', o.source || '', o.extId || '', o.extId2 || '', o.tags || [],
+    o.fromAcct || '', o.toAcct || '', o.split || null]);
+}
+function mergeRecordsArray(arr, rawList, opts){
+  const stats = { added: 0, updated: 0, deleted: 0, skippedStale: 0, conflicts: 0, skippedTombstone: 0, unchanged: 0, skipped: 0 };
+  if (!Array.isArray(rawList)) return stats;
   if (rawList.length > 50000) throw new Error('单个账本的流水超过 50000 条');
+  const meta = (opts && opts.meta && typeof opts.meta === 'object' && !Array.isArray(opts.meta)) ? opts.meta : null;
+  const ledgerId = (opts && opts.ledgerId) || '';
+  const tombMap = new Map();
+  if (meta) {
+    if (!Array.isArray(meta.recordTombstones)) meta.recordTombstones = sanitizeRecordTombstonesValue(meta.recordTombstones);
+    meta.recordTombstones.forEach(function(t){ if (t && t.id) tombMap.set(t.id, t); });
+    // 先用墓碑处理本地已有记录（Map 索引，避免记录×墓碑二次扫描）：
+    // 删除时间不早于记录更新时间则移除并合成回收站条目；记录更新则墓碑失效
+    const removeIds = new Set();
+    const deadTombIds = [];
+    arr.forEach(function(existing){
+      if (!existing || !existing.id) return;
+      const t = tombMap.get(existing.id);
+      if (!t) return;
+      if (t.deletedAt >= recordUpdatedAt(existing)) {
+        removeIds.add(existing.id);
+        stats.deleted++;
+        if (!Array.isArray(meta.deletedRecords)) meta.deletedRecords = [];
+        if (!meta.deletedRecords.some(function(x){ return x && x.id === t.id; })) {
+          let clone = existing;
+          try { clone = JSON.parse(JSON.stringify(existing)); } catch (e) {}
+          meta.deletedRecords.unshift({ id: t.id, deletedAt: t.deletedAt, ledgerId: t.ledgerId || ledgerId || '', record: clone });
+          if (meta.deletedRecords.length > 2000) meta.deletedRecords.length = 2000;
+        }
+      } else {
+        deadTombIds.push(t.id);
+      }
+    });
+    if (removeIds.size) {
+      let w = 0;
+      for (let i = 0; i < arr.length; i++) { if (!arr[i] || !removeIds.has(arr[i].id)) arr[w++] = arr[i]; }
+      arr.length = w;
+    }
+    deadTombIds.forEach(function(id){
+      tombMap.delete(id);
+      removeRecordTombstone(meta, id);
+      if (Array.isArray(meta.deletedRecords)) meta.deletedRecords = meta.deletedRecords.filter(function(x){ return !(x && x.id === id); });
+    });
+  }
   const idxMap = new Map();
   arr.forEach(function(r, i){ if (r && typeof r.id === 'string') idxMap.set(r.id, i); });
   rawList.forEach(function(raw){
     const rec = sanitizeImportedRecord(raw);
     if (!rec) return;
-    if (idxMap.has(rec.id)) { arr[idxMap.get(rec.id)] = rec; updated++; }
-    else {
+    if (meta) {
+      const tomb = tombMap.get(rec.id);
+      if (tomb) {
+        if (tomb.deletedAt >= recordUpdatedAt(rec)) { stats.skippedTombstone++; return; }
+        tombMap.delete(rec.id);
+        removeRecordTombstone(meta, rec.id);
+        if (Array.isArray(meta.deletedRecords)) meta.deletedRecords = meta.deletedRecords.filter(function(x){ return !(x && x.id === rec.id); });
+      }
+    }
+    if (idxMap.has(rec.id)) {
+      const idx = idxMap.get(rec.id);
+      const existing = arr[idx];
+      const inTs = recordUpdatedAt(rec);
+      const localTs = recordUpdatedAt(existing);
+      if (inTs > localTs) { arr[idx] = rec; stats.updated++; }
+      else if (inTs < localTs) stats.skippedStale++;
+      else if (recordContentKey(existing) === recordContentKey(rec)) stats.unchanged++;
+      else stats.conflicts++;
+    } else {
       if (arr.length >= 50000) throw new Error('账本流水超过 50000 条');
-      idxMap.set(rec.id, arr.length); arr.push(rec); added++;
+      idxMap.set(rec.id, arr.length); arr.push(rec); stats.added++;
     }
   });
-  return { added: added, updated: updated };
+  stats.skipped = stats.skippedStale + stats.conflicts + stats.skippedTombstone + stats.unchanged;
+  return stats;
 }
 function mergeCustomCatsInto(meta, src){
   if (!src || typeof src !== 'object') return;
@@ -10007,6 +10334,15 @@ function mergeMetaInto(meta, src, opts){
       if (item && !meta.deletedRecords.some(function(x){ return x.id === item.id; })) meta.deletedRecords.push(item);
     }
   }
+  // 墓碑并集：来路墓碑 + 来路/本地回收站派生（旧版本只有 deletedRecords 时也能防复活）
+  let tombAll = (Array.isArray(meta.recordTombstones) ? meta.recordTombstones : []).slice();
+  if (Array.isArray(src.recordTombstones)) tombAll = tombAll.concat(src.recordTombstones);
+  [src.deletedRecords, meta.deletedRecords].forEach(function(list){
+    if (Array.isArray(list)) tombAll = tombAll.concat(list.map(function(x){
+      return { id: x && x.id, deletedAt: x && x.deletedAt, ledgerId: x && x.ledgerId };
+    }));
+  });
+  meta.recordTombstones = sanitizeRecordTombstonesValue(tombAll);
   if (Array.isArray(src.catRules)) {
     for (let i = 0; i < src.catRules.length && meta.catRules.length < 500; i++) {
       const rule = sanitizeCatRuleItem(src.catRules[i]);
@@ -10070,15 +10406,22 @@ function mergeMetaInto(meta, src, opts){
   }
   return normalizeMetaObject(meta);
 }
-function mergeBackupObject(d){
+function mergeBackupObject(d, opts){
   if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('备份格式不正确');
   if (Array.isArray(d.ledgers) && d.ledgers.length > 50) throw new Error('账本数量过多（最多 50 个）');
+  const dryRun = !!(opts && opts.dryRun);
   const prevState = state;
   const working = deepClone(state);
   state = working;
-  let added = 0, updated = 0;
+  const stats = { added: 0, updated: 0, deleted: 0, skippedStale: 0, conflicts: 0, skippedTombstone: 0, unchanged: 0, skipped: 0, skippedLedgers: 0 };
+  const addStats = function(res){
+    ['added', 'updated', 'deleted', 'skippedStale', 'conflicts', 'skippedTombstone', 'unchanged', 'skipped'].forEach(function(k){
+      stats[k] += (res && res[k]) || 0;
+    });
+  };
   try {
     if (Array.isArray(d.ledgers) && d.ledgers.length) {
+      const exportedAt = Date.parse(d.exportedAt) || 0;
       d.ledgers.forEach(function(src){
         if (!src || typeof src !== 'object' || Array.isArray(src)) throw new Error('备份中的账本格式不正确');
         const srcRecords = Array.isArray(src.records) ? src.records : [];
@@ -10089,6 +10432,11 @@ function mergeBackupObject(d){
         let target = ledgerById(srcId);
         let isNew = false;
         if (!target) {
+          const deletedLedger = deletedLedgerBin().find(function(x){ return x && x.id === srcId; });
+          if (deletedLedger && exportedAt && exportedAt < (Number(deletedLedger.deletedAt) || 0)) {
+            stats.skippedLedgers++;
+            return;
+          }
           target = newLedgerObject(srcId, cleanImportText(src.name, 12, true) || '导入账本', cleanImportText(src.icon, 4, true) || '📒', cleanImportText(src.template, 20, true) || 'daily', [], 0, {});
           state.ledgers.push(target);
           isNew = true;
@@ -10103,8 +10451,7 @@ function mergeBackupObject(d){
         }
         mergeMetaInto(target.meta || (target.meta = normalizeMetaObject({})), srcMeta, { isNew: isNew, raw: rawMeta });
         const targetRecords = Array.isArray(target.records) ? target.records : (target.records = []);
-        const res = mergeRecordsArray(targetRecords, srcRecords);
-        added += res.added; updated += res.updated;
+        addStats(mergeRecordsArray(targetRecords, srcRecords, { meta: target.meta, ledgerId: srcId }));
         if (own(src, 'budget') && src.budget !== null && src.budget !== '') {
           const budget = sanitizeCentsValue(src.budget, 0);
           if (budget === null) throw new Error('预算金额超出允许范围');
@@ -10120,7 +10467,7 @@ function mergeBackupObject(d){
       if (srcRecords.length > 50000) throw new Error('流水超过 50000 条');
       const rawMeta = (d.meta && typeof d.meta === 'object' && !Array.isArray(d.meta)) ? d.meta : {};
       const legacyRaw = Object.assign({}, rawMeta);
-      const legacyFields = ['incomeGoal', 'alerts', 'lastPay', 'lastPayAcct', 'members', 'settlements', 'deletedLedgers', 'deletedRecords', 'catRules', 'fxRates', 'fxAutoRates', 'fxMode', 'fxAutoSync', 'fxRateDate', 'fxSyncAt', 'fxSource', 'recurring', 'debts', 'savingsGoal', 'catBudgets', 'templates', 'homeModules'];
+      const legacyFields = ['incomeGoal', 'alerts', 'lastPay', 'lastPayAcct', 'members', 'settlements', 'deletedLedgers', 'deletedRecords', 'recordTombstones', 'catRules', 'fxRates', 'fxAutoRates', 'fxMode', 'fxAutoSync', 'fxRateDate', 'fxSyncAt', 'fxSource', 'recurring', 'debts', 'savingsGoal', 'catBudgets', 'templates', 'homeModules'];
       legacyFields.forEach(function(k){ if (own(d, k)) legacyRaw[k] = d[k]; });
       const legacySrc = Object.assign({}, legacyRaw, {
         customCats: d.customCats || rawMeta.customCats || { expense: [], income: [] },
@@ -10128,9 +10475,8 @@ function mergeBackupObject(d){
         cards: Array.isArray(d.cards) ? d.cards : rawMeta.cards
       });
       const srcMeta = normalizeMetaObject(deepClone(legacySrc));
-      const res = mergeRecordsArray(state.records, srcRecords);
-      added = res.added; updated = res.updated;
       mergeMetaInto(state.meta, srcMeta, { isNew: false, raw: legacyRaw });
+      addStats(mergeRecordsArray(state.records, srcRecords, { meta: state.meta, ledgerId: state.activeLedgerId }));
       if (own(d, 'budget') && d.budget !== null && d.budget !== '') {
         const budget = sanitizeCentsValue(d.budget, 0);
         if (budget === null) throw new Error('预算金额超出允许范围');
@@ -10143,18 +10489,24 @@ function mergeBackupObject(d){
       deletedLedgerBin();
     }
     syncActiveLedgerSnapshot();
+    if (dryRun) {
+      state = prevState;
+      return stats;
+    }
     const ok = save({ silent: true });
     if (!ok) throw new Error('保存失败：设备存储空间不足，已撤销本次导入');
   } catch (e) {
     state = prevState;
-    try { render(); } catch (_e) {}
+    if (!dryRun) { try { render(); } catch (_e) {} }
     throw new Error((e && e.message) ? e.message : '备份格式不正确');
   }
   rescheduleLedgerReminders();
   render();
   closeToolPage();
-  toast('导入完成：新增 ' + added + ' 条，更新 ' + updated + ' 条');
-  return { added: added, updated: updated };
+  toast('导入完成：新增 ' + stats.added + ' 条，更新 ' + stats.updated + ' 条' +
+    (stats.deleted ? '，删除 ' + stats.deleted + ' 条' : '') +
+    (stats.skipped ? '，跳过 ' + stats.skipped + ' 条' : ''));
+  return stats;
 }
 function importDataFileV197(file){
   if (!file) return;
@@ -10174,6 +10526,7 @@ function importDataFileV197(file){
     if (new TextEncoder().encode(text).length > IMPORT_LIMITS.MAX_IMPORT_FILE_BYTES) { toast('备份文件太大（超过 20MB），已取消导入'); return; }
     try {
       const d = JSON.parse(text);
+      if (!previewAndConfirmMerge(d, { plain: true })) { toast('已取消导入'); return; }
       mergeBackupObject(d);
     } catch(e) { toast('导入失败：' + (e && e.message ? e.message : '文件格式不正确')); }
   };
@@ -10484,6 +10837,14 @@ function aaMemberName(id){
   const m = aaMembers().find(function(x){ return x.id === id; });
   return m ? m.name : (id === 'me' ? '我' : '未知成员');
 }
+function aaExactSum(participants, exact){
+  let sum = 0;
+  (Array.isArray(participants) ? participants : []).forEach(function(id){
+    const v = (exact && typeof exact === 'object') ? Number(exact[id]) : NaN;
+    if (Number.isFinite(v)) sum += v;
+  });
+  return sum;
+}
 function aaSplitAmounts(rec){
   const sp = rec && rec.split;
   const total = Math.round(Number(rec && rec.amount) || 0);
@@ -10624,10 +10985,12 @@ function aaRefreshAddPreview(){
     return;
   }
   const preview = { amount: cents, split: { payer: a.payer, participants: a.participants, mode: a.mode, exact: a.exact } };
-  const parts = aaSplitAmounts(preview);
-  const sum = parts.reduce(function(s, p){ return s + p.amount; }, 0);
-  const ok = a.mode !== 'exact' || sum === cents;
-  el.innerHTML = (ok ? '' : '<div class="aa-warn">按金额合计 ¥' + money(sum) + '，与账单 ¥' + money(cents) + ' 不一致，保存时将按均摊处理</div>') +
+  const exactSum = aaExactSum(a.participants, a.exact);
+  const parts = a.mode === 'exact'
+    ? a.participants.map(function(id){ return { id: id, amount: Math.round(Number(a.exact && a.exact[id]) || 0) }; })
+    : aaSplitAmounts(preview);
+  const ok = a.mode !== 'exact' || exactSum === cents;
+  el.innerHTML = (ok ? '' : '<div class="aa-warn">按金额合计 ¥' + money(exactSum) + '，与账单 ¥' + money(cents) + ' 不一致（差额 ¥' + money(Math.abs(cents - exactSum)) + '），请调整各人金额后再保存</div>') +
     '<div class="aa-preview-line">' + parts.map(function(p){ return esc(aaMemberName(p.id)) + ' ¥' + money(p.amount); }).join('　·　') + '</div>' +
     '<div class="aa-preview-foot">付款人：' + esc(aaMemberName(a.payer)) + ' · 点「完成」保存后可在「设置 → AA 分账与结算」一键结算</div>';
 }
@@ -10636,12 +10999,17 @@ function aaBuildSplitForAdd(){
   const cents = Math.round(parseFloat(addState.amtStr || '0') * 100);
   if (!a || !a.participants.length) { toast('请至少选择 1 位 AA 参与人'); return null; }
   if (a.participants.length > 50) { toast('AA 参与人最多 50 人'); return null; }
-  const preview = { amount: cents, split: { payer: a.payer, participants: a.participants, mode: a.mode, exact: a.exact } };
   if (a.mode === 'exact') {
-    const sum = aaSplitAmounts(preview).reduce(function(s, p){ return s + p.amount; }, 0);
-    if (sum !== cents) { toast('按金额分摊合计需等于账单金额 ¥' + money(cents)); return null; }
+    const sum = aaExactSum(a.participants, a.exact);
+    if (sum !== cents) {
+      toast('按金额分摊合计 ¥' + money(sum) + '，与账单 ¥' + money(cents) + ' 不一致（差额 ¥' + money(Math.abs(cents - sum)) + '），请调整后再保存');
+      return null;
+    }
+    const exact = {};
+    a.participants.forEach(function(id){ exact[id] = Math.round(Number(a.exact && a.exact[id]) || 0); });
+    return { payer: a.payer, participants: a.participants.slice(), mode: a.mode, exact: exact };
   }
-  return { payer: a.payer, participants: a.participants.slice(), mode: a.mode, exact: a.mode === 'exact' ? deepClone(a.exact) : undefined };
+  return { payer: a.payer, participants: a.participants.slice(), mode: a.mode, exact: undefined };
 }
 
 /* ---------------- AA 工具页 ---------------- */
@@ -10723,10 +11091,12 @@ function aaPreviewCalc(){
   const cents = Math.round(y * 100);
   const parts = AA_TOOL_STATE.participants;
   if (!parts.length) { el.innerHTML = '<div class="aa-warn">请至少选择 1 位参与人</div>'; return; }
-  const amounts = aaSplitAmounts({ amount: cents, split: { participants: parts, mode: AA_TOOL_STATE.mode, exact: AA_TOOL_STATE.exact } });
-  const sum = amounts.reduce(function(s, p){ return s + p.amount; }, 0);
-  const ok = AA_TOOL_STATE.mode !== 'exact' || sum === cents;
-  el.innerHTML = (ok ? '' : '<div class="aa-warn">按金额合计 ¥' + money(sum) + '，与输入金额 ¥' + money(cents) + ' 不一致，试算按均摊展示</div>') +
+  const exactSum = aaExactSum(parts, AA_TOOL_STATE.exact);
+  const amounts = AA_TOOL_STATE.mode === 'exact'
+    ? parts.map(function(id){ return { id: id, amount: Math.round(Number(AA_TOOL_STATE.exact && AA_TOOL_STATE.exact[id]) || 0) }; })
+    : aaSplitAmounts({ amount: cents, split: { participants: parts, mode: AA_TOOL_STATE.mode, exact: AA_TOOL_STATE.exact } });
+  const ok = AA_TOOL_STATE.mode !== 'exact' || exactSum === cents;
+  el.innerHTML = (ok ? '' : '<div class="aa-warn">按金额合计 ¥' + money(exactSum) + '，与输入金额 ¥' + money(cents) + ' 不一致（差额 ¥' + money(Math.abs(cents - exactSum)) + '），请调整各人金额</div>') +
     '<div class="aa-preview-line">' + amounts.map(function(p){ return esc(aaMemberName(p.id)) + ' ¥' + money(p.amount); }).join('　·　') + '</div>' +
     '<div class="aa-preview-foot">付款人：' + esc(aaMemberName(AA_TOOL_STATE.payer)) + '（先垫付全部 ' + money(cents) + ' 分）</div>';
 }
@@ -10799,8 +11169,14 @@ function aaClearSplit(id){
   const r = (state.records || []).find(function(x){ return x.id === id; });
   if (!r) return false;
   const prevSplit = r.split;
+  const prevUpdatedAt = r.updatedAt;
   delete r.split;
-  if (!save()) { if (prevSplit !== undefined) r.split = prevSplit; renderToolPage(); render(); return false; }
+  touchRecord(r);
+  if (!save()) {
+    if (prevSplit !== undefined) r.split = prevSplit;
+    if (prevUpdatedAt !== undefined) r.updatedAt = prevUpdatedAt; else delete r.updatedAt;
+    renderToolPage(); render(); return false;
+  }
   renderToolPage(); render(); toast('已取消该笔的 AA 分账标记');
   return true;
 }
@@ -10871,13 +11247,18 @@ function recycleRecordById(id){
   const rec = state.records[idx];
   const hadBin = Array.isArray(state.meta.deletedRecords);
   const prevBin = hadBin ? state.meta.deletedRecords.slice() : null;
+  const hadTomb = Array.isArray(state.meta.recordTombstones);
+  const prevTomb = hadTomb ? state.meta.recordTombstones.slice() : null;
   const bin = hadBin ? state.meta.deletedRecords : (state.meta.deletedRecords = []);
-  bin.unshift({ id: rec.id, deletedAt: Date.now(), ledgerId: recycleLedgerId(), record: deepClone(rec) });
+  const deletedAt = Date.now();
+  bin.unshift({ id: rec.id, deletedAt: deletedAt, ledgerId: recycleLedgerId(), record: deepClone(rec) });
   if (bin.length > 50) bin.length = 50;
+  addRecordTombstone(state.meta, rec.id, recycleLedgerId(), deletedAt);
   state.records.splice(idx, 1);
   if (!save({ silent: true })) {
     state.records.splice(idx, 0, rec);
     if (hadBin) state.meta.deletedRecords = prevBin; else delete state.meta.deletedRecords;
+    if (hadTomb) state.meta.recordTombstones = prevTomb; else delete state.meta.recordTombstones;
     return false;
   }
   return true;
@@ -10889,14 +11270,18 @@ function restoreDeletedRecord(id){
   const snap = deepClone(state);
   if (state.records.some(function(r){ return r.id === item.record.id; })) {
     state.meta.deletedRecords = bin.filter(function(x){ return x.id !== id; });
+    removeRecordTombstone(state.meta, item.record.id);
     if (!save()) { restoreStateSnapshot(snap); renderToolPage(); render(); return false; }
     renderToolPage(); render();
     toast('该记录已存在，已从回收站移除');
     return false;
   }
   if ((state.records || []).length >= 50000) { toast('流水已达 50000 条上限，无法恢复'); return false; }
-  state.records.push(deepClone(item.record));
+  const restored = deepClone(item.record);
+  touchRecord(restored);
+  state.records.push(restored);
   state.meta.deletedRecords = bin.filter(function(x){ return x.id !== id; });
+  removeRecordTombstone(state.meta, item.record.id);
   if (!save()) { restoreStateSnapshot(snap); renderToolPage(); render(); return false; }
   renderToolPage(); render();
   toast('已恢复 1 笔账单');
@@ -11780,7 +12165,7 @@ function liziApiTools(){
     { name: 'get_status', description: '获取应用版本、当前账本与本月收支概况', inputSchema: { type: 'object', properties: {} } },
     { name: 'get_summary', description: '按月统计收入、支出、结余、日均与分类占比', inputSchema: { type: 'object', properties: { month: { type: 'string', description: 'YYYY-MM，默认本月' } } } },
     { name: 'list_records', description: '按月份/类型分页查询流水（金额单位为元）', inputSchema: { type: 'object', properties: { month: { type: 'string' }, type: { type: 'string', enum: ['expense', 'income', 'transfer'] }, limit: { type: 'integer', minimum: 1, maximum: 200, default: 50 }, offset: { type: 'integer', minimum: 0, default: 0 } } } },
-    { name: 'add_record', description: '新增一笔支出或收入；未指定分类时按备注自动分类；金额单位为元', inputSchema: { type: 'object', properties: { type: { type: 'string', enum: ['expense', 'income'], default: 'expense' }, amount: { type: 'number', exclusiveMinimum: 0 }, cat: { type: 'string', description: '分类 ID，可选' }, note: { type: 'string' }, remark: { type: 'string' }, date: { type: 'string', description: 'YYYY-MM-DD，默认今天' }, time: { type: 'string', description: 'HH:MM，默认当前时间' }, pay: { type: 'string', description: '支付方式 ID，可选' }, tags: { type: 'array', items: { type: 'string' } } }, required: ['amount'] } },
+    { name: 'add_record', description: '新增一笔支出或收入；未指定分类时按备注自动分类；金额单位为元', inputSchema: { type: 'object', properties: { type: { type: 'string', enum: ['expense', 'income'], default: 'expense' }, amount: { type: 'number', exclusiveMinimum: 0, maximum: 90000000000 }, cat: { type: 'string', description: '分类 ID，可选' }, note: { type: 'string' }, remark: { type: 'string' }, date: { type: 'string', description: 'YYYY-MM-DD，默认今天' }, time: { type: 'string', description: 'HH:MM，默认当前时间' }, pay: { type: 'string', description: '支付方式 ID，可选' }, tags: { type: 'array', items: { type: 'string' } } }, required: ['amount'] } },
     { name: 'delete_record', description: '删除指定流水（移入回收站，可恢复）', inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] } },
     { name: 'list_categories', description: '列出支出或收入的可用分类及 ID', inputSchema: { type: 'object', properties: { type: { type: 'string', enum: ['expense', 'income'] } } } },
     { name: 'list_ledgers', description: '列出全部本地账本', inputSchema: { type: 'object', properties: {} } },
@@ -11789,7 +12174,7 @@ function liziApiTools(){
     { name: 'get_aa_settlement', description: '获取 AA 成员净额与较优转账结算方案（贪心近似）', inputSchema: { type: 'object', properties: {} } },
     { name: 'list_debts', description: '汇总应收应付/借贷', inputSchema: { type: 'object', properties: {} } },
     { name: 'get_budget', description: '读取月预算与本月执行情况', inputSchema: { type: 'object', properties: {} } },
-    { name: 'set_budget', description: '设置月预算（单位元，0 表示清除）', inputSchema: { type: 'object', properties: { amount: { type: 'number', minimum: 0 } }, required: ['amount'] } },
+    { name: 'set_budget', description: '设置月预算（单位元，0 表示清除）', inputSchema: { type: 'object', properties: { amount: { type: 'number', minimum: 0, maximum: 90000000000 } }, required: ['amount'] } },
     { name: 'search_records', description: '按关键词/类型/标签搜索流水', inputSchema: { type: 'object', properties: { q: { type: 'string' }, type: { type: 'string' }, tag: { type: 'string' }, limit: { type: 'integer', default: 50, maximum: 200 } } } },
     { name: 'get_recycle_bin', description: '查看当前账本已删除账单与已删除账本', inputSchema: { type: 'object', properties: {} } }
   ];
@@ -11805,9 +12190,10 @@ function apiRecordOut(r){
 function apiYuanToCents(v){
   if (v === '' || v === null || typeof v === 'boolean') return null;
   const n = Number(v);
-  if (!isFinite(n) || n <= 0) return null;
+  if (!Number.isFinite(n) || n <= 0) return null;
   const c = Math.round(n * 100);
-  return c > 0 ? c : null;
+  if (!Number.isFinite(c) || c <= 0 || c > MAX_CENTS) return null;
+  return c;
 }
 function apiParseQuery(qs){
   const out = Object.create(null);
@@ -11882,6 +12268,7 @@ function apiRunTool(name, args){
       const tagsRaw = Array.isArray(args.tags) ? args.tags.join(',') : args.tags;
       const tags = parseTags(tagsRaw || '');
       const rec = { id: uid(), type: type, amount: cents, cat: cat, date: date, time: time, note: note, pay: pay, payAcct: '', source: 'api', createdAt: Date.now() };
+      touchRecord(rec, rec.createdAt);
       if (remark) rec.remark = remark;
       if (tags.length) rec.tags = tags;
       if ((state.records || []).length >= 50000) return fail('too_many_records', 400);
@@ -12309,6 +12696,9 @@ document.addEventListener('click', function(e){
     case 'webdav-upload': webdavUpload(); break;
     case 'webdav-restore': webdavRestore(); break;
     case 'webdav-test': webdavTest(); break;
+    case 'quarantine-export': exportQuarantineCopy(el.dataset.key || ''); break;
+    case 'quarantine-restore': restoreQuarantineCopy(el.dataset.key || ''); break;
+    case 'quarantine-delete': deleteQuarantineCopy(el.dataset.key || ''); break;
     case 'aa-toggle': {
       if (!addState || addState.type !== 'expense') break;
       addState.aaEnabled = !addState.aaEnabled;
@@ -12414,9 +12804,15 @@ render();
 setTimeout(checkAutoReports, 500);
 if (corruptStateNotice) {
   setTimeout(function(){
-    toast(corruptStateNotice.quarantined
-      ? '本地数据损坏，原始数据已隔离备份，现以空账本启动；可从备份文件恢复'
-      : '本地数据损坏且隔离备份失败，已暂停保存以防覆盖原始数据，请释放存储空间后重启应用', 8000);
+    toast(corruptStateNotice.readFailed
+      ? '本地数据读取失败，已暂停保存以防覆盖原始数据，请释放存储空间后重启应用'
+      : corruptStateNotice.partial
+        ? (corruptStateNotice.quarantined
+          ? ('本地数据部分损坏，已隔离原始数据并跳过 ' + (corruptStateNotice.dropped || 0) + ' 条无法读取的记录；隔离副本可在「备份」工具页查看或尝试合并恢复')
+          : '本地数据部分损坏且隔离备份失败，已暂停保存以防覆盖原始数据，请释放存储空间后重启应用')
+        : corruptStateNotice.quarantined
+          ? '本地数据损坏，原始数据已隔离备份，现以空账本启动；可从备份文件或「备份」工具页的隔离副本恢复'
+          : '本地数据损坏且隔离备份失败，已暂停保存以防覆盖原始数据，请释放存储空间后重启应用', 8000);
   }, 900);
 }
 
