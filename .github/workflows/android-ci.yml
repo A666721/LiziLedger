@@ -12,7 +12,9 @@ permissions:
 
 concurrency:
   group: android-ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Only pull_request runs are cancelled by newer pushes; main push runs
+  # always complete so every merged commit keeps a full CI record.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-and-verify:
@@ -24,6 +26,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up JDK 17
         uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
@@ -31,10 +34,10 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Gradle 8.9
+      # No gradle-version pin: the wrapper (with distributionSha256Sum) is
+      # the single source of truth for the Gradle version.
+      - name: Set up Gradle (wrapper version)
         uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
-        with:
-          gradle-version: "8.9"
 
       - name: Set up Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -133,7 +136,32 @@ jobs:
         run: python3 scripts/verify_sources.py
 
       - name: Build debug variant
-        run: gradle --no-daemon clean check assembleDebug
+        run: ./gradlew --no-daemon clean check assembleDebug
+
+      # Rehearse the release variant (R8/minify + proguard-rules.pro) on every
+      # PR/push so release-only breakage surfaces before tagging. Uses a
+      # throwaway keystore generated in-job to satisfy the signing guard in
+      # app/build.gradle; the APK is verified to exist but never uploaded or
+      # published, and cannot overlay-install over the real signed release.
+      - name: Rehearse release variant with throwaway keystore (not published)
+        shell: bash
+        run: |
+          set -euo pipefail
+          KS_DIR="$(mktemp -d)"
+          KS_PASS="$(openssl rand -hex 24)"
+          echo "::add-mask::$KS_PASS"
+          keytool -genkeypair -keystore "$KS_DIR/ci-throwaway.jks" \
+            -storepass "$KS_PASS" -keypass "$KS_PASS" \
+            -alias ci-throwaway -keyalg RSA -keysize 2048 -validity 365 \
+            -dname "CN=LiziLedger CI throwaway, O=CI, C=CN" >/dev/null 2>&1
+          LIZI_KEYSTORE_FILE="$KS_DIR/ci-throwaway.jks" \
+          LIZI_KEYSTORE_PASSWORD="$KS_PASS" \
+          LIZI_KEY_ALIAS="ci-throwaway" \
+          LIZI_KEY_PASSWORD="$KS_PASS" \
+            ./gradlew --no-daemon assembleRelease
+          test -s app/build/outputs/apk/release/app-release.apk
+          rm -rf "$KS_DIR"
+          echo "Release variant (R8) rehearsal passed; throwaway APK discarded, not uploaded."
 
       - name: Generate build provenance
         shell: bash
@@ -161,7 +189,7 @@ jobs:
               "workflow": os.environ["GITHUB_WORKFLOW"],
               "run_id": os.environ["GITHUB_RUN_ID"],
               "java": subprocess.check_output(["java", "-version"], stderr=subprocess.STDOUT, text=True).splitlines()[0],
-              "gradle": __import__("re").search(r"Gradle\s+([0-9.]+)", subprocess.check_output(["gradle", "--version"], text=True)).group(1),
+              "gradle": __import__("re").search(r"Gradle\s+([0-9.]+)", subprocess.check_output(["./gradlew", "--version"], text=True)).group(1),
               "sha256": hashes,
           }
           (root / "build/provenance/build-provenance.json").write_text(
